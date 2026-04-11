@@ -1,0 +1,300 @@
+syntax = "proto3";
+
+package turnstyle.fulfillment.v1;
+
+import "common.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// FulfillmentService is owned by fulfillment-core. It is a PARTICIPANT
+// in the order saga orchestrated by box-office. Critical invariant:
+//
+//   fulfillment-core knows NOTHING about money, payments, or orders-as-
+//   financial-objects. It owns seat inventory, holds, tickets, and
+//   redemption. It never writes to the `orders` table. box-office is
+//   the only writer of order state.
+//
+// Every mutating RPC is idempotent on ctx.idempotency_key. Replays
+// return the original result with `was_already_*` set to true, AND an
+// ErrorDetail with code IDEMPOTENT_REPLAY is attached to the trailer
+// for callers that want the explicit signal. See
+// backend/docs/architecture/IDEMPOTENCY.md.
+service FulfillmentService {
+  // --- Inventory setup ---
+  // Called by box-office when an organizer publishes or updates an
+  // event. Upserts the event's inventory (tiers + seat mappings or GA
+  // counters). Idempotent on (event_id, version).
+  rpc UpsertEventInventory(UpsertEventInventoryRequest)
+      returns (UpsertEventInventoryResponse);
+
+  // --- Holds (saga phase 1: reserve) ---
+  rpc ReserveHolds(ReserveHoldsRequest) returns (ReserveHoldsResponse);
+  rpc ReleaseHolds(ReleaseHoldsRequest) returns (ReleaseHoldsResponse);
+
+  // --- Holds -> Tickets (saga phase 2: confirm + issue) ---
+  // ConfirmHolds locks the held inventory to the order; IssueTickets
+  // materialises ticket rows. box-office calls them in sequence and
+  // both must be idempotent. Splitting them (rather than fusing) is
+  // deliberate: it lets the `pending_resolution` recovery worker retry
+  // only the step that failed.
+  rpc ConfirmHolds(ConfirmHoldsRequest) returns (ConfirmHoldsResponse);
+  rpc IssueTickets(IssueTicketsRequest) returns (IssueTicketsResponse);
+
+  // --- Refunds (participant side) ---
+  rpc RevokeTickets(RevokeTicketsRequest) returns (RevokeTicketsResponse);
+
+  // --- Read side ---
+  rpc GetOrderFulfillmentState(GetOrderFulfillmentStateRequest)
+      returns (GetOrderFulfillmentStateResponse);
+  rpc ListTicketsForOrder(ListTicketsForOrderRequest)
+      returns (ListTicketsForOrderResponse);
+  // Box-office's /v1/events/:id/seats REST surface reads this. Returns
+  // every seat for the event whose status is 'available'. Optional
+  // tier filter for screens that want to show only one price tier.
+  rpc ListAvailableSeats(ListAvailableSeatsRequest)
+      returns (ListAvailableSeatsResponse);
+
+  // --- Redemption (called by scanner-ingest) ---
+  rpc ValidateTicketForRedemption(ValidateTicketForRedemptionRequest)
+      returns (ValidateTicketForRedemptionResponse);
+  rpc RecordRedemption(RecordRedemptionRequest)
+      returns (RecordRedemptionResponse);
+}
+
+// ---------- Inventory ----------
+
+// Either seat-based (reserved seating) or GA (counter). Never both.
+// Candidates should notice this branch in ReserveHolds and in the
+// HoldItem shape below.
+message TierInventory {
+  string tier_id = 1;
+  string display_name = 2;
+
+  // Exactly one of the following must be set.
+  oneof kind {
+    ReservedSeating reserved = 10;
+    GeneralAdmission general_admission = 11;
+  }
+
+  message ReservedSeating {
+    // Section ids this tier applies to for this event (via the
+    // event_tier_sections join table on box-office).
+    repeated string section_ids = 1;
+  }
+  message GeneralAdmission {
+    int32 capacity = 1;
+  }
+}
+
+message UpsertEventInventoryRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string event_id = 2;
+  string venue_id = 3;
+  repeated TierInventory tiers = 4;
+  // Monotonic version of the event's inventory definition. Replays
+  // with the same version are no-ops.
+  int64 version = 5;
+}
+message UpsertEventInventoryResponse {
+  bool was_already_applied = 1;
+  int64 version = 2;
+}
+
+// ---------- Holds ----------
+
+// A hold item targets ONE tier for one event. Either seat_ids (reserved
+// seating) OR ga_quantity (general admission), not both. The oneof
+// makes this a compile-time guarantee.
+message HoldItem {
+  string tier_id = 1;
+  oneof target {
+    SeatTarget seats = 2;
+    GaTarget ga = 3;
+  }
+  message SeatTarget {
+    repeated string seat_ids = 1;
+  }
+  message GaTarget {
+    int32 quantity = 1;
+  }
+}
+
+message ReserveHoldsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  // Owner of the hold. We reserve against an order_id even though
+  // fulfillment-core has no concept of an "order" beyond a correlation
+  // handle — this is just the string box-office uses to reclaim them.
+  string order_id = 2;
+  string event_id = 3;
+  repeated HoldItem items = 4;
+  // TTL the caller wants. fulfillment-core clamps to a max.
+  int32 ttl_seconds = 5;
+}
+message ReserveHoldsResponse {
+  // Returns the hold ids created (one per item). Replays with the same
+  // idempotency_key return the SAME hold ids.
+  repeated string hold_ids = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  bool was_already_reserved = 3;
+}
+
+message ReleaseHoldsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string order_id = 2;
+  // Optional: restrict to specific hold_ids. Empty = release all holds
+  // owned by this order.
+  repeated string hold_ids = 3;
+}
+message ReleaseHoldsResponse {
+  int32 released_count = 1;
+  bool was_already_released = 2;
+}
+
+message ConfirmHoldsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string order_id = 2;
+}
+message ConfirmHoldsResponse {
+  // Internal id for the confirmation aggregate. Useful for
+  // observability and for IssueTickets to key against.
+  string confirmation_id = 1;
+  bool was_already_confirmed = 2;
+}
+
+message IssueTicketsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string order_id = 2;
+  // Buyer-facing metadata baked into issued tickets. Flexible on
+  // purpose: deliberate AI-code-review target ("tenant_id read from the
+  // wrong field of payload" is a seeded bug in the review round).
+  google.protobuf.Struct ticket_payload = 3;
+}
+message IssueTicketsResponse {
+  repeated Ticket tickets = 1;
+  bool was_already_issued = 2;
+}
+
+// ---------- Tickets ----------
+
+enum TicketStatus {
+  TICKET_STATUS_UNSPECIFIED = 0;
+  TICKET_VALID = 1;
+  TICKET_REDEEMED = 2;
+  TICKET_REVOKED = 3;
+}
+
+message Ticket {
+  string ticket_id = 1;
+  string order_id = 2;
+  string event_id = 3;
+  string tier_id = 4;
+  // Empty for GA tickets.
+  string seat_id = 5;
+  TicketStatus status = 6;
+  // Opaque redemption token, embedded in the QR code. NOT the
+  // ticket_id; rotating it does not invalidate the ticket_id.
+  string redemption_token = 7;
+  int64 version = 8;
+  google.protobuf.Timestamp issued_at = 9;
+}
+
+// ---------- Refunds (participant side) ----------
+
+message RevokeTicketsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string order_id = 2;
+  // Empty = revoke all tickets for the order (full refund). Otherwise
+  // partial revocation by ticket_id — used by the partial-refunds
+  // design extension in round 2.
+  repeated string ticket_ids = 3;
+  string reason = 4;
+}
+message RevokeTicketsResponse {
+  int32 revoked_count = 1;
+  bool was_already_revoked = 2;
+}
+
+// ---------- Reads ----------
+
+message GetOrderFulfillmentStateRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string order_id = 2;
+}
+message GetOrderFulfillmentStateResponse {
+  // Coarse state machine inside fulfillment-core, distinct from the
+  // order saga state machine in box-office.
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    HELD = 1;
+    CONFIRMED = 2;
+    ISSUED = 3;
+    RELEASED = 4;
+    REVOKED = 5;
+  }
+  State state = 1;
+  repeated string hold_ids = 2;
+  int32 ticket_count = 3;
+}
+
+message ListTicketsForOrderRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string order_id = 2;
+}
+message ListTicketsForOrderResponse {
+  repeated Ticket tickets = 1;
+}
+
+// Every available seat for an event, optionally filtered to a single
+// tier. Tenant scope is enforced via RLS. Ordering is deterministic
+// (section_id, seat_label).
+message ListAvailableSeatsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string event_id = 2;
+  // Optional. Empty = all tiers for the event.
+  string tier_id = 3;
+  // Caller page size. Server clamps to a sane max.
+  int32 limit = 4;
+}
+message ListAvailableSeatsResponse {
+  message AvailableSeat {
+    string seat_id = 1;
+    string section_id = 2;
+    string seat_label = 3;
+    string tier_id = 4;
+  }
+  repeated AvailableSeat seats = 1;
+}
+
+// ---------- Redemption ----------
+
+message ValidateTicketForRedemptionRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string redemption_token = 2;
+  // The gate / scanner device id requesting validation. Used for audit.
+  string scanner_id = 3;
+  string event_id = 4;
+}
+message ValidateTicketForRedemptionResponse {
+  enum Verdict {
+    VERDICT_UNSPECIFIED = 0;
+    VALID = 1;
+    ALREADY_REDEEMED = 2;
+    REVOKED = 3;
+    WRONG_EVENT = 4;
+    NOT_FOUND = 5;
+  }
+  Verdict verdict = 1;
+  Ticket ticket = 2;
+}
+
+message RecordRedemptionRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string redemption_token = 2;
+  string scanner_id = 3;
+  string event_id = 4;
+  google.protobuf.Timestamp scanned_at = 5;
+}
+message RecordRedemptionResponse {
+  bool was_already_redeemed = 1;
+  Ticket ticket = 2;
+}

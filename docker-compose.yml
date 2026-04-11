@@ -1,0 +1,257 @@
+# Turnstyle root docker-compose.
+#
+# Single Postgres 16 cluster, single Redis 7, all seven services. Init
+# scripts under infra/postgres/init/ create the platform roles, the
+# seven databases, and the auth schema + helper functions in the six
+# platform databases. The auth_gateway database is intentionally bare:
+# vendor boundary lives at the DB+role layer.
+#
+# Bring up: `make up` (just postgres+redis) or `make dev` (full stack).
+# All env values come from the root .env file (copy from .env.example).
+
+name: turnstyle
+
+# x-svc-defaults is the shared env_file + network block. Every service
+# inherits NUCLEUS_OWNER_PASSWORD / NUCLEUS_SERVICES_PASSWORD /
+# AUTHENTICATED_PASSWORD from .env via env_file, which the three-pool
+# db clients (see services/*/src/db/index.ts and
+# reference/src/db/setup/setup-db.ts) read at boot to construct the
+# owner / services / authenticated pools. Do NOT move those passwords
+# into per-service environment: blocks — the shared env_file is the
+# single source of truth.
+x-svc-defaults: &svc-defaults
+  restart: unless-stopped
+  env_file:
+    - .env
+  networks:
+    - turnstyle
+
+services:
+  # ---------------------------------------------------------------
+  # infra
+  # ---------------------------------------------------------------
+  postgres:
+    image: postgres:16
+    container_name: turnstyle-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
+    ports:
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - turnstyle-pgdata:/var/lib/postgresql/data
+      # Mounted read-only. Postgres runs every *.sql file in here once,
+      # in lexical order, on first boot of an empty data directory.
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - turnstyle
+
+  redis:
+    image: redis:7-alpine
+    container_name: turnstyle-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - turnstyle
+
+  # ---------------------------------------------------------------
+  # platform services
+  # ---------------------------------------------------------------
+  # auth-gateway: vendor boundary. Lives on the same Postgres cluster
+  # but on a separate database with separate roles. NO platform-role
+  # grants in its DB.
+  auth-gateway:
+    <<: *svc-defaults
+    container_name: turnstyle-auth-gateway
+    build:
+      context: ./services/auth-gateway
+      dockerfile: infra/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Override the shared .env PORT=3003 (originally identity-core's).
+      # auth-gateway listens on 3000 to match its compose port mapping
+      # and the AUTH_GATEWAY_URL the other services use to reach it.
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health > /dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  # identity-core: source of truth for tenants/users/memberships.
+  # Owns the state-sync push chain. Depends on support-core being up
+  # FIRST (chain order is locked — see 03-state-sync.md).
+  identity-core:
+    <<: *svc-defaults
+    container_name: turnstyle-identity-core
+    build:
+      context: ./services/identity-core
+      dockerfile: infra/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      auth-gateway:
+        condition: service_started
+      support-core:
+        condition: service_started
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: identity_core
+      DB_USERNAME: nucleus_services
+      DB_PASSWORD: nucleus_services_dev
+    ports:
+      - "3003:3003"
+      - "50053:50053"
+
+  # support-core: first downstream in the sync chain. identity-core
+  # cannot complete a tenant bootstrap without it.
+  support-core:
+    <<: *svc-defaults
+    container_name: turnstyle-support-core
+    build:
+      context: ./services/support-core
+      dockerfile: infra/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://nucleus_services:nucleus_services_dev@postgres:5432/support_core
+      OWNER_DATABASE_URL: postgresql://nucleus_owner:nucleus_owner_dev@postgres:5432/support_core
+      # PORT/GRPC_PORT default in shared .env are identity-core's; each
+      # container that reads env_file: .env must override its own.
+      PORT: "3002"
+      GRPC_PORT: "50052"
+    ports:
+      - "3002:3002"
+      - "50052:50052"
+
+  box-office:
+    <<: *svc-defaults
+    container_name: turnstyle-box-office
+    build:
+      context: ./services/box-office
+      dockerfile: infra/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      identity-core:
+        condition: service_started
+      fulfillment-core:
+        condition: service_started
+      payment-gateway:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://nucleus_services:nucleus_services_dev@postgres:5432/box_office
+      IDENTITY_CORE_HTTP_URL: http://identity-core:3003
+      # PORT/GRPC_PORT default in shared .env are identity-core's
+      # (3003/50053). Without an explicit override box-office binds
+      # those ports inside the container, which mismatches the
+      # published 3001/50051 mappings AND the BOX_OFFICE_GRPC_URL the
+      # rest of the fleet uses to reach it.
+      PORT: "3001"
+      GRPC_PORT: "50051"
+    ports:
+      - "3001:3001"
+      - "50051:50051"
+
+  fulfillment-core:
+    <<: *svc-defaults
+    container_name: turnstyle-fulfillment-core
+    build:
+      context: ./services/fulfillment-core
+      dockerfile: infra/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-core:
+        condition: service_started
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: fulfillment_core
+      DB_USERNAME: nucleus_services
+      DB_PASSWORD: nucleus_services_dev
+      # PORT/GRPC_PORT default in .env are identity-core's; the
+      # Sequelize-services share the same env-var names so each
+      # container needs its own override.
+      PORT: "3004"
+      GRPC_PORT: "50054"
+    ports:
+      - "3004:3004"
+      - "50054:50054"
+
+  payment-gateway:
+    <<: *svc-defaults
+    container_name: turnstyle-payment-gateway
+    build:
+      context: ./services/payment-gateway
+      dockerfile: infra/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://nucleus_services:nucleus_services_dev@postgres:5432/payment_gateway
+      # Override the shared PORT=3003 from .env (originally for support-core).
+      # payment-gateway listens on 4000 to match its compose port mapping.
+      PORT: "4000"
+    ports:
+      - "4000:4000"
+
+  scanner-ingest:
+    <<: *svc-defaults
+    container_name: turnstyle-scanner-ingest
+    build:
+      context: ./services/scanner-ingest
+      dockerfile: infra/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-core:
+        condition: service_started
+      fulfillment-core:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+asyncpg://nucleus_services:nucleus_services_dev@postgres:5432/scanner_ingest
+      # The shared .env file sets PORT/GRPC_PORT for identity-core
+      # (3003/50053). Pydantic-settings reads them out of the env at
+      # container start, so we have to override them here or scanner-
+      # ingest binds to identity-core's ports.
+      PORT: "3005"
+      GRPC_PORT: "50055"
+    ports:
+      - "3005:3005"
+      - "50055:50055"
+
+volumes:
+  turnstyle-pgdata:
+
+networks:
+  turnstyle:
+    driver: bridge

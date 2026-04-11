@@ -1,0 +1,159 @@
+syntax = "proto3";
+
+package turnstyle.support.v1;
+
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+// SupportService is owned by support-core. It has two distinct roles:
+//
+//  1. User-facing support tickets (buyer complaints, agent workflows).
+//  2. System-of-last-resort for failures elsewhere in the platform.
+//     When the order saga exhausts retries on `pending_resolution`, or
+//     when a refund fails, or when tenant provisioning fails, the
+//     offending service files a ticket here. This is why support-core
+//     MUST be first in the state-sync bootstrap chain — it is the
+//     fallback for when the rest of the chain breaks.
+//
+// See backend/docs/architecture/STATE_SYNC.md and
+// backend/docs/architecture/ORDER_SAGA.md.
+service SupportService {
+  rpc FileTicket(FileTicketRequest) returns (FileTicketResponse);
+  rpc GetTicket(GetTicketRequest) returns (GetTicketResponse);
+  rpc UpdateTicketStatus(UpdateTicketStatusRequest)
+      returns (UpdateTicketStatusResponse);
+  rpc AssignTicket(AssignTicketRequest) returns (AssignTicketResponse);
+  rpc AddComment(AddCommentRequest) returns (AddCommentResponse);
+  rpc ListTickets(ListTicketsRequest) returns (ListTicketsResponse);
+  rpc ListTicketEvents(ListTicketEventsRequest)
+      returns (ListTicketEventsResponse);
+}
+
+enum TicketCategory {
+  TICKET_CATEGORY_UNSPECIFIED = 0;
+  // Buyer-originated.
+  BUYER_INQUIRY = 1;
+  DISPUTE = 2;
+  // System-originated (filed by other services).
+  REFUND_FAILURE = 10;
+  PAYMENT_STUCK = 11;
+  MANUAL_REVIEW = 12;
+  DATA_CORRECTION = 13;
+  TENANT_PROVISIONING_FAILURE = 14;
+}
+
+enum TicketStatus {
+  TICKET_STATUS_UNSPECIFIED = 0;
+  OPEN = 1;
+  IN_PROGRESS = 2;
+  WAITING_ON_USER = 3;
+  RESOLVED = 4;
+  CLOSED = 5;
+}
+
+enum TicketPriority {
+  TICKET_PRIORITY_UNSPECIFIED = 0;
+  LOW = 1;
+  NORMAL = 2;
+  HIGH = 3;
+  URGENT = 4;
+}
+
+message Ticket {
+  string ticket_id = 1;
+  string tenant_id = 2;
+  TicketCategory category = 3;
+  TicketStatus status = 4;
+  TicketPriority priority = 5;
+  string subject = 6;
+  string description = 7;
+  // For system-filed tickets: the entity this ticket is about, e.g.
+  // "order:abc123" or "tenant:xyz789".
+  string subject_ref = 8;
+  // Assigned agent user_id. Empty if unassigned.
+  string assignee_user_id = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+  google.protobuf.Timestamp sla_due_at = 12;
+  int64 version = 13;
+}
+
+message TicketEvent {
+  string event_id = 1;
+  string ticket_id = 2;
+  google.protobuf.Timestamp at = 3;
+  // "created" | "status_changed" | "assigned" | "commented" |
+  // "sla_breached" etc.
+  string kind = 4;
+  string actor_id = 5;
+  // Structured payload; kind-specific schema.
+  string payload_json = 6;
+}
+
+message FileTicketRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  TicketCategory category = 2;
+  TicketPriority priority = 3;
+  string subject = 4;
+  string description = 5;
+  string subject_ref = 6;
+}
+message FileTicketResponse {
+  Ticket ticket = 1;
+  bool was_already_filed = 2;
+}
+
+message GetTicketRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string ticket_id = 2;
+}
+message GetTicketResponse { Ticket ticket = 1; }
+
+message UpdateTicketStatusRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string ticket_id = 2;
+  TicketStatus new_status = 3;
+  int64 expected_version = 4;
+}
+message UpdateTicketStatusResponse { Ticket ticket = 1; }
+
+message AssignTicketRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string ticket_id = 2;
+  string assignee_user_id = 3;
+  int64 expected_version = 4;
+}
+message AssignTicketResponse { Ticket ticket = 1; }
+
+message AddCommentRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string ticket_id = 2;
+  string body = 3;
+  bool internal_only = 4;
+}
+message AddCommentResponse {
+  string comment_id = 1;
+  Ticket ticket = 2;
+}
+
+message ListTicketsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  repeated TicketStatus status_in = 2;
+  repeated TicketCategory category_in = 3;
+  string assignee_user_id = 4;
+  turnstyle.common.v1.PageRequest page = 5;
+}
+message ListTicketsResponse {
+  repeated Ticket tickets = 1;
+  turnstyle.common.v1.PageResponse page = 2;
+}
+
+message ListTicketEventsRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string ticket_id = 2;
+  turnstyle.common.v1.PageRequest page = 3;
+}
+message ListTicketEventsResponse {
+  repeated TicketEvent events = 1;
+  turnstyle.common.v1.PageResponse page = 2;
+}

@@ -1,0 +1,136 @@
+syntax = "proto3";
+
+package turnstyle.sync.v1;
+
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+// TenantSyncService is the receiver-side contract implemented by EVERY
+// downstream service that holds a projection of identity-core data:
+//
+//   * box-office
+//   * fulfillment-core
+//   * support-core
+//   * scanner-ingest (Python — cross-language participant)
+//
+// identity-core is the ONLY caller. The call order for tenant
+// bootstrapping is sequential and is documented in SETUP.md
+// (interviewer-only). The key idempotency rule: receivers upsert IFF
+// the incoming `version` is strictly greater than the locally-stored
+// version for the entity. Equal-or-lower is a no-op that returns OK.
+// See backend/docs/architecture/STATE_SYNC.md.
+service TenantSyncService {
+  rpc SyncTenant(SyncTenantRequest) returns (SyncTenantResponse);
+  rpc SyncUser(SyncUserRequest) returns (SyncUserResponse);
+  rpc SyncMembership(SyncMembershipRequest) returns (SyncMembershipResponse);
+  rpc SyncBuyer(SyncBuyerRequest) returns (SyncBuyerResponse);
+
+  // Ticket projections. Pushed by fulfillment-core (NOT identity-core)
+  // when a ticket is issued, redeemed elsewhere, or revoked. Scanner-
+  // ingest is the only receiver that needs this — box-office and
+  // support-core read tickets via fulfillment-core RPCs on demand.
+  // Added per the scanner-ingest hot-path-is-local rule: every scan
+  // decision must hit a local row, not a remote call.
+  rpc SyncTicket(SyncTicketRequest) returns (SyncTicketResponse);
+}
+
+// Projection shapes are intentionally flatter than the identity-core
+// authoritative shapes — receivers only store what they need.
+
+message TenantProjection {
+  string tenant_id = 1;
+  string display_name = 2;
+  string slug = 3;
+  // "pending" | "active" | "suspended"
+  string status = 4;
+  int64 version = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+message UserProjection {
+  string user_id = 1;
+  string email = 2;
+  string display_name = 3;
+  int64 version = 4;
+}
+
+message MembershipProjection {
+  string membership_id = 1;
+  string tenant_id = 2;
+  string user_id = 3;
+  repeated string roles = 4;
+  int64 version = 5;
+  // If true, this membership has been revoked. Receivers should keep
+  // the row (for audit) but treat as inactive.
+  bool revoked = 6;
+}
+
+message BuyerProjection {
+  string buyer_id = 1;
+  string email = 2;
+  string display_name = 3;
+  int64 version = 4;
+}
+
+// Common response: tells the caller whether this was a fresh apply, a
+// stale no-op, or blocked by a missing parent (e.g. membership arrived
+// before the tenant).
+message SyncAck {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    APPLIED = 1;       // version advanced locally
+    NOOP_STALE = 2;    // incoming version <= local; ignored
+    PARENT_MISSING = 3; // caller should retry after parent syncs
+  }
+  Outcome outcome = 1;
+  // The version now stored locally for this entity (post-apply, or the
+  // existing version on NOOP_STALE).
+  int64 local_version = 2;
+}
+
+message SyncTenantRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  TenantProjection tenant = 2;
+}
+message SyncTenantResponse { SyncAck ack = 1; }
+
+message SyncUserRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  UserProjection user = 2;
+}
+message SyncUserResponse { SyncAck ack = 1; }
+
+message SyncMembershipRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  MembershipProjection membership = 2;
+}
+message SyncMembershipResponse { SyncAck ack = 1; }
+
+message SyncBuyerRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  BuyerProjection buyer = 2;
+}
+message SyncBuyerResponse { SyncAck ack = 1; }
+
+// Ticket projection pushed by fulfillment-core to scanner-ingest. We
+// store the scan code as a hash; the plaintext only ever lives in the
+// buyer's wallet and is re-hashed on receipt at /scan time.
+message TicketProjection {
+  string ticket_id = 1;
+  string tenant_id = 2;
+  string event_id = 3;
+  string buyer_id = 4;
+  string scan_code_hash = 5;
+  // "issued" | "redeemed" | "revoked". Receivers MUST NOT flip
+  // backwards (e.g. redeemed -> issued) even if version is greater —
+  // that's a fulfillment-core bug, not a sync race.
+  string status = 6;
+  int64 version = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message SyncTicketRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  TicketProjection ticket = 2;
+}
+message SyncTicketResponse { SyncAck ack = 1; }

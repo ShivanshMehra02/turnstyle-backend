@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package turnstyle.common.v1;
+
+// Common types shared across all Turnstyle gRPC services.
+//
+// Conventions (see backend/docs/architecture/IDEMPOTENCY.md and
+// GRPC_CONVENTIONS.md for the full story):
+//
+//   * Every mutating RPC request MUST carry a RequestContext.
+//   * Every mutating RPC response MUST carry a `version` (monotonic int
+//     per entity) so state-sync receivers can implement idempotent
+//     upsert-if-newer semantics.
+//   * Idempotency keys are ORCHESTRATOR-GENERATED and include an
+//     `attempt_n` suffix so genuine retries are distinguishable from
+//     fresh calls. Replays return ErrorCode.IDEMPOTENT_REPLAY with the
+//     original result attached.
+
+// RequestContext is attached to every mutating request. It carries the
+// tenant scope, the acting principal, a correlation id for tracing, and
+// an idempotency key for safe retries.
+message RequestContext {
+  // Tenant (organizer) id. Required for all tenant-scoped operations.
+  // Platform-global operations (e.g. buyer upsert) may leave this empty;
+  // the specific RPC will document that.
+  string tenant_id = 1;
+
+  // The user, service, or system principal issuing the request. Format
+  // is free-form string, typically "user:<uuid>", "service:<name>", or
+  // "system:<job-name>".
+  string actor_id = 2;
+
+  // Correlation id, propagated across service hops. Callers SHOULD
+  // generate one if they don't already have one in their context.
+  string correlation_id = 3;
+
+  // Idempotency key. Format convention:
+  //   "<op>:<entity_id>:<attempt_n>"
+  // e.g. "confirm:order_abc123:2" for the second attempt at confirming
+  // holds for order abc123. Servers MUST persist the key + outcome and
+  // return the original outcome on replay.
+  string idempotency_key = 4;
+}
+
+// Money is a minor-unit integer plus ISO-4217 currency code. We never
+// represent money as floats.
+message Money {
+  // Amount in the smallest indivisible unit of the currency (e.g. paise
+  // for INR, cents for USD). Signed so refunds / adjustments can be
+  // expressed naturally.
+  int64 minor_units = 1;
+
+  // ISO 4217 currency code, e.g. "INR", "USD".
+  string currency_code = 2;
+}
+
+// ErrorCode is the structured error taxonomy. gRPC status codes are
+// still used at the transport layer; this enum provides finer-grained
+// reasons in the ErrorDetail payload.
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+
+  // Generic validation / preconditions.
+  INVALID_ARGUMENT = 1;
+  NOT_FOUND = 2;
+  ALREADY_EXISTS = 3;
+  PERMISSION_DENIED = 4;
+  UNAUTHENTICATED = 5;
+  FAILED_PRECONDITION = 6;
+  OUT_OF_RANGE = 7;
+  INTERNAL = 8;
+  UNAVAILABLE = 9;
+
+  // Turnstyle-specific. The important one is IDEMPOTENT_REPLAY: it is
+  // NOT an error in the usual sense — it signals "you called me with a
+  // key I've already processed; here is the original result". Callers
+  // SHOULD treat it as success and consume `original_result`.
+  IDEMPOTENT_REPLAY = 100;
+
+  // Concurrency: caller's `version` is stale.
+  VERSION_CONFLICT = 101;
+
+  // Fulfillment-specific.
+  INSUFFICIENT_INVENTORY = 200;
+  SEAT_ALREADY_HELD = 201;
+  HOLD_EXPIRED = 202;
+  HOLD_NOT_FOUND = 203;
+  TICKET_ALREADY_REDEEMED = 204;
+  TICKET_REVOKED = 205;
+
+  // Order saga specific.
+  ORDER_IN_TERMINAL_STATE = 300;
+  ORDER_STATE_TRANSITION_NOT_ALLOWED = 301;
+
+  // State-sync specific.
+  SYNC_VERSION_STALE = 400;
+  SYNC_PARENT_MISSING = 401;
+}
+
+// ErrorDetail is attached to gRPC error trailers via
+// google.rpc.Status.details. Servers SHOULD always populate this for
+// non-OK responses.
+message ErrorDetail {
+  ErrorCode code = 1;
+  string message = 2;
+  // Optional free-form field path for validation errors, e.g.
+  // "hold_items[0].seat_ids".
+  string field = 3;
+  // On IDEMPOTENT_REPLAY, an opaque reference to the original result so
+  // the caller can fetch it. Services MAY instead inline the original
+  // response — that is per-RPC.
+  string original_result_ref = 4;
+}
+
+// Pagination primitives. Token-based; servers opaque-encode whatever
+// they need.
+message PageRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+message PageResponse {
+  string next_page_token = 1;
+}

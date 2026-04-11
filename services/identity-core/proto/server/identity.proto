@@ -1,0 +1,207 @@
+syntax = "proto3";
+
+package turnstyle.identity.v1;
+
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+// IdentityService is owned by identity-core. It is the authoritative
+// source of truth for tenants, users, memberships, and buyers. Other
+// services hold PROJECTIONS of this data, pushed to them via
+// TenantSyncService (see sync.proto). See
+// backend/docs/architecture/STATE_SYNC.md for the full model.
+//
+// Ownership rules (locked):
+//   * Tenant == Organizer == RLS scope.
+//   * Users belong to tenants via Memberships (a user can be a member
+//     of multiple tenants).
+//   * Buyers are PLATFORM-GLOBAL. No tenant_id. They purchase across
+//     organizers.
+service IdentityService {
+  // --- Tenants ---
+  rpc CreateTenant(CreateTenantRequest) returns (CreateTenantResponse);
+  rpc UpdateTenant(UpdateTenantRequest) returns (UpdateTenantResponse);
+  rpc SuspendTenant(SuspendTenantRequest) returns (SuspendTenantResponse);
+  rpc GetTenant(GetTenantRequest) returns (GetTenantResponse);
+
+  // Pull-based reconciliation. Hourly job on every receiver calls this
+  // as a safety net for missed state-sync pushes. See STATE_SYNC.md.
+  rpc ListTenantsModifiedSince(ListTenantsModifiedSinceRequest)
+      returns (ListTenantsModifiedSinceResponse);
+
+  // --- Users / Memberships ---
+  rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+  rpc AddMembership(AddMembershipRequest) returns (AddMembershipResponse);
+  rpc RevokeMembership(RevokeMembershipRequest) returns (RevokeMembershipResponse);
+
+  // --- Buyers (platform-global) ---
+  rpc UpsertBuyer(UpsertBuyerRequest) returns (UpsertBuyerResponse);
+  rpc GetBuyer(GetBuyerRequest) returns (GetBuyerResponse);
+}
+
+// ---------- Entities ----------
+
+enum TenantStatus {
+  TENANT_STATUS_UNSPECIFIED = 0;
+  // Created locally but not yet fully pushed through the state-sync
+  // chain. See STATE_SYNC.md bootstrapping order.
+  TENANT_STATUS_PENDING = 1;
+  TENANT_STATUS_ACTIVE = 2;
+  TENANT_STATUS_SUSPENDED = 3;
+}
+
+message Tenant {
+  string tenant_id = 1;
+  string display_name = 2;
+  // Stable short slug used in URLs and subdomains.
+  string slug = 3;
+  TenantStatus status = 4;
+  int64 version = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message User {
+  string user_id = 1;
+  string email = 2;
+  string display_name = 3;
+  int64 version = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message Membership {
+  string membership_id = 1;
+  string tenant_id = 2;
+  string user_id = 3;
+  // Role slugs, e.g. "owner", "admin", "support_agent", "box_office".
+  repeated string roles = 4;
+  int64 version = 5;
+}
+
+message Buyer {
+  string buyer_id = 1;
+  string email = 2;
+  string display_name = 3;
+  int64 version = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+// ---------- Tenants ----------
+
+message CreateTenantRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string display_name = 2;
+  string slug = 3;
+}
+message CreateTenantResponse {
+  Tenant tenant = 1;
+  // True iff this is an idempotent replay (the row already existed and
+  // matched the request hash). See docs/context/05-auth-identity-seam.md
+  // and the shared preamble — every mutating RPC carries one of these.
+  bool was_already_created = 2;
+}
+
+message UpdateTenantRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string tenant_id = 2;
+  string display_name = 3;
+  // Expected current version for optimistic concurrency. Stale ->
+  // VERSION_CONFLICT.
+  int64 expected_version = 4;
+}
+message UpdateTenantResponse {
+  Tenant tenant = 1;
+  bool was_already_updated = 2;
+}
+
+message SuspendTenantRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string tenant_id = 2;
+  string reason = 3;
+  int64 expected_version = 4;
+}
+message SuspendTenantResponse {
+  Tenant tenant = 1;
+  bool was_already_updated = 2;
+}
+
+message GetTenantRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string tenant_id = 2;
+}
+message GetTenantResponse {
+  Tenant tenant = 1;
+}
+
+message ListTenantsModifiedSinceRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  google.protobuf.Timestamp since = 2;
+  turnstyle.common.v1.PageRequest page = 3;
+}
+message ListTenantsModifiedSinceResponse {
+  repeated Tenant tenants = 1;
+  turnstyle.common.v1.PageResponse page = 2;
+}
+
+// ---------- Users / Memberships ----------
+
+message CreateUserRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string email = 2;
+  string display_name = 3;
+}
+message CreateUserResponse {
+  User user = 1;
+  bool was_already_created = 2;
+}
+
+message GetUserRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string user_id = 2;
+}
+message GetUserResponse {
+  User user = 1;
+}
+
+message AddMembershipRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string tenant_id = 2;
+  string user_id = 3;
+  repeated string roles = 4;
+}
+message AddMembershipResponse {
+  Membership membership = 1;
+  bool was_already_created = 2;
+}
+
+message RevokeMembershipRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string membership_id = 2;
+  int64 expected_version = 3;
+}
+message RevokeMembershipResponse {
+  Membership membership = 1;
+  bool was_already_updated = 2;
+}
+
+// ---------- Buyers ----------
+
+message UpsertBuyerRequest {
+  // NOTE: ctx.tenant_id is IGNORED here. Buyers are platform-global.
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string email = 2;
+  string display_name = 3;
+}
+message UpsertBuyerResponse {
+  Buyer buyer = 1;
+  bool was_already_created = 2;
+}
+
+message GetBuyerRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string buyer_id = 2;
+}
+message GetBuyerResponse {
+  Buyer buyer = 1;
+}

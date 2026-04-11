@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-all:
+    name: make test-all
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.1'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Bootstrap .env
+        working-directory: backend
+        run: cp .env.example .env
+
+      - name: Bring up infra
+        working-directory: backend
+        run: make up
+
+      - name: Confirm bootstrap
+        working-directory: backend
+        run: make db-bootstrap
+
+      - name: Run migrations
+        working-directory: backend
+        run: make db-migrate-all
+
+      - name: RLS bypass smoke check
+        working-directory: backend
+        run: make db-smoke
+
+      - name: Run unit tests
+        working-directory: backend
+        run: make test-unit
+
+      - name: Run integration tests
+        working-directory: backend
+        run: make test-integration
+
+      - name: Start full stack
+        working-directory: backend
+        run: make dev
+
+      - name: Wait for services to be healthy
+        working-directory: backend
+        run: make wait-healthy
+
+      - name: Seed dev fixtures
+        working-directory: backend
+        run: make seed
+
+      - name: Run e2e tests
+        working-directory: backend
+        run: cd tests/e2e && npm install --no-audit --no-fund && npm test
+
+      - name: Dump container logs on failure
+        if: failure()
+        working-directory: backend
+        run: docker compose logs --tail=200
+
+      - name: Tear down
+        if: always()
+        working-directory: backend
+        run: make down

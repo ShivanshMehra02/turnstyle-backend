@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(DATABASE_URL=postgres://nucleus_services:nucleus_services_dev@localhost:55432/support_core OWNER_DATABASE_URL=postgres://nucleus_owner:nucleus_owner_dev@localhost:55432/support_core REDIS_URL=redis://localhost:56379/0 AUTH_GATEWAY_JWKS_URL=http://localhost:3000/.well-known/jwks.json bun run db:setup:no-seed)"
+    ]
+  }
+}

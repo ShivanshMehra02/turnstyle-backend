@@ -1,0 +1,31 @@
+# macOS / editor cruft
+.DS_Store
+
+# local tool settings
+.claude/settings.local.json
+
+# local env files
+.env
+.env.bak
+
+# dependency directories
+node_modules/
+**/node_modules/
+
+# build output
+dist/
+**/dist/
+
+# python / test caches
+__pycache__/
+**/__pycache__/
+*.egg-info/
+.pytest_cache/
+**/.pytest_cache/
+.ruff_cache/
+**/.ruff_cache/
+
+# Interviewer-only seed guide. Contains the bootstrapping reasoning for
+# the state-sync chain and a list of deliberately-seeded imperfections.
+# Candidates must not see this.
+docs/architecture/SETUP.md

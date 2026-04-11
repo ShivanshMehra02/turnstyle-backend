@@ -1,0 +1,3 @@
+[test]
+# See tests/setup.ts for why this exists.
+preload = ["./tests/setup.ts"]

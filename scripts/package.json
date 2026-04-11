@@ -1,0 +1,13 @@
+{
+  "name": "@turnstyle/scripts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-service operational scripts (seed, smoke, etc.). Bun-only — runs from the host against the running compose stack.",
+  "dependencies": {
+    "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.10"
+  }
+}

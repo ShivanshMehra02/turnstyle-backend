@@ -1,0 +1,10 @@
+# Bun runtime config. The [test] section is what makes `bun test` actually
+# load `.env.test` — bun does not auto-discover dotenv files when invoked as
+# `bun test`, only when invoked as `bun run …`. Without this preload the
+# zod env validator at src/config/env.ts trips on the first import and the
+# whole suite explodes before a single test runs.
+#
+# Read tests/setup.ts before editing — it does the env load + sanity asserts
+# the runtime URL is the nucleus_services role, not nucleus_owner.
+[test]
+preload = ["./tests/setup.ts"]

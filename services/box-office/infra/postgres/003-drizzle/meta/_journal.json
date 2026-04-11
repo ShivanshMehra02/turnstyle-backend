@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1775589108015,
+      "tag": "0000_loose_morlocks",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1775626632003,
+      "tag": "0001_mature_mesmero",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1775718557091,
+      "tag": "0002_lazy_zaladane",
+      "breakpoints": true
+    }
+  ]
+}
