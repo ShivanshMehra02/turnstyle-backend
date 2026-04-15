@@ -27,10 +27,12 @@ process.env.SCANNER_INGEST_GRPC_URL ||= 'localhost:1';
 
 import sequelize from '@/db/sequelize';
 import { closeSyncClients } from '@/grpc/clients/sync.client';
+import { closeVenueQueryClients } from '@/grpc/clients/venue-query.client';
 import { closeOwnerPool } from './tests/helpers/db';
 
 afterAll(async () => {
   await sequelize.close().catch(() => {});
   await closeOwnerPool().catch(() => {});
   closeSyncClients();
+  closeVenueQueryClients();
 });

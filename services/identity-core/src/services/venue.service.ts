@@ -15,6 +15,7 @@ import {
 import { computeSeatPositions } from "@/lib/seat-position";
 import { venueLayoutSchema, sectionLayoutSchema } from "@/lib/schemas/layout";
 import { enqueueVenueSync, enqueueSectionSync } from "@/workers/queue";
+import { isSectionInUse as rpcIsSectionInUse } from "@/grpc/clients/venue-query.client";
 import type { Transaction } from "sequelize";
 
 // ── DTOs ──
@@ -473,12 +474,7 @@ export async function updateSection(
           (layoutChanged && section.kind === "reserved") ||
           (input.kind !== undefined && input.kind !== section.kind);
         if (structuralChange) {
-          const sequelize = (await import("@/db/sequelize")).default;
-          const [results] = await sequelize.query(
-            `SELECT 1 FROM event_tier_sections WHERE section_id = $1 LIMIT 1`,
-            { bind: [sectionId], transaction: txn },
-          );
-          if ((results as any[]).length > 0) {
+          if (await rpcIsSectionInUse(sectionId)) {
             throw new DomainError(
               ErrorCode.FAILED_PRECONDITION,
               "section is in use by events, cannot change structural configuration",
@@ -557,13 +553,9 @@ export async function deleteSection(
     });
     if (!section) throw notFound("section", sectionId);
 
-    // Precondition: no events reference this section
-    const sequelize = (await import("@/db/sequelize")).default;
-    const [results] = await sequelize.query(
-      `SELECT 1 FROM event_tier_sections WHERE section_id = $1 LIMIT 1`,
-      { bind: [sectionId], transaction: txn },
-    );
-    if ((results as any[]).length > 0) {
+    // Precondition: no events reference this section. event_tier_sections
+    // lives on box-office, so we ask it over gRPC rather than querying locally.
+    if (await rpcIsSectionInUse(sectionId)) {
       throw new DomainError(
         ErrorCode.FAILED_PRECONDITION,
         "section is in use by events, cannot delete",

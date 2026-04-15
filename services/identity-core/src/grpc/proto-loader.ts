@@ -25,6 +25,7 @@ const loaderOpts: protoLoader.Options = {
 let _identity: grpc.GrpcObject | null = null;
 let _sync: grpc.GrpcObject | null = null;
 let _support: grpc.GrpcObject | null = null;
+let _venueQuery: grpc.GrpcObject | null = null;
 
 export function loadIdentityProto(): grpc.GrpcObject {
   if (_identity) return _identity;
@@ -60,4 +61,16 @@ export function loadSupportProto(): grpc.GrpcObject {
 export function getSupportServiceClient(): grpc.ServiceClientConstructor {
   const root = loadSupportProto() as any;
   return root.turnstyle.support.v1.SupportService as grpc.ServiceClientConstructor;
+}
+
+export function loadVenueQueryProto(): grpc.GrpcObject {
+  if (_venueQuery) return _venueQuery;
+  const def = protoLoader.loadSync(path.join(PROTO_ROOT, 'client/venue_query.proto'), loaderOpts);
+  _venueQuery = grpc.loadPackageDefinition(def);
+  return _venueQuery;
+}
+
+export function getVenueQueryServiceClient(): grpc.ServiceClientConstructor {
+  const root = loadVenueQueryProto() as any;
+  return root.turnstyle.venue_query.v1.VenueQueryService as grpc.ServiceClientConstructor;
 }

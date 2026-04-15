@@ -51,6 +51,8 @@ export interface SyncMock {
   calls: FakeReceiver['calls'];
   /** Flip behavior at runtime — used by recovery tests. */
   setBehavior(kind: MockKind): void;
+  /** Test knob for VenueQueryService.IsSectionInUse; defaults to false. */
+  setSectionInUse(inUse: boolean): void;
   /** MUST be called from afterEach. */
   stop(): Promise<void>;
 }
@@ -70,6 +72,9 @@ export async function startMock(
     calls: fake.calls,
     setBehavior(next: MockKind) {
       fake.setBehavior(behaviorOf(next));
+    },
+    setSectionInUse(inUse: boolean) {
+      fake.setSectionInUse(inUse);
     },
     async stop() {
       await fake.shutdown();

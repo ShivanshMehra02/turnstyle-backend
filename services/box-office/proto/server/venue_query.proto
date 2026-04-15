@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package turnstyle.venue_query.v1;
+
+// VenueQueryService lets identity-core ask box-office questions about
+// the box-office-owned side of the venue/section world — specifically,
+// whether a physical section is referenced by any tenant's event tiers
+// (the `event_tier_sections` join table lives here, not in identity-core).
+//
+// identity-core needs this to enforce "you can't restructure or delete a
+// section that an event is using." Because identity-core doesn't own
+// `event_tier_sections`, it asks box-office. Answers cross tenant
+// boundaries (a platform section may be in use by events from many
+// organizers), so the handler runs with the owner role, not RLS.
+service VenueQueryService {
+  rpc IsSectionInUse(IsSectionInUseRequest) returns (IsSectionInUseResponse);
+}
+
+message IsSectionInUseRequest {
+  string section_id = 1;
+}
+
+message IsSectionInUseResponse {
+  bool in_use = 1;
+}

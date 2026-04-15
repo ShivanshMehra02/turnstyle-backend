@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package turnstyle.venue_query.v1;
+
+// Client-side subset of VenueQueryService used by identity-core.
+// The authoritative definition lives in box-office/proto/server/venue_query.proto.
+service VenueQueryService {
+  rpc IsSectionInUse(IsSectionInUseRequest) returns (IsSectionInUseResponse);
+}
+
+message IsSectionInUseRequest {
+  string section_id = 1;
+}
+
+message IsSectionInUseResponse {
+  bool in_use = 1;
+}
