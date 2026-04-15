@@ -196,6 +196,16 @@ seed: env ## Run deterministic dev seed
 	@cd scripts && bun install --silent
 	@cd scripts && bun seed-dev.ts
 
+.PHONY: seed-detail
+seed-detail: seed ## Populate a richly filled stack (3 extra tenants, ~10 events, ~10 buyers, ~30 orders)
+	# Layered on top of `seed`: preserves the Acme/Spring Showcase fixture
+	# the e2e suite depends on, then adds Nightshade Records, Harbor Theatre,
+	# and Giggle Lounge with their events, buyers, and orders across a mix
+	# of statuses (issued, refunded, payment_failed, awaiting_payment).
+	# Idempotent — re-running clears prior detail-seed state scoped by
+	# the three new tenant ids, then re-inserts.
+	@cd scripts && bun seed-detail.ts
+
 # ----- local Python tooling -----
 $(SCANNER_INGEST_STAMP): $(SCANNER_INGEST_DIR)/pyproject.toml
 	@if [ ! -x "$(SCANNER_INGEST_PYTHON_ABS)" ]; then \
