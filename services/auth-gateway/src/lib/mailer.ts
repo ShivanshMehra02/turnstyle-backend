@@ -13,14 +13,18 @@ class DevMailer implements Mailer {
     email: string;
     token: string;
   }): Promise<void> {
-    // Log the first 8 chars of the token so test runs are debuggable
-    // without putting a usable secret in the log line.
+    // Dev-only: log the full token so the forgot-password flow is
+    // usable end-to-end from the logs (no real mailer wired in). In
+    // production we only log a preview to keep the secret out of logs.
+    const isProd = process.env.NODE_ENV === 'production';
     logger.info(
       {
         evt: 'mailer.dev_send',
         kind: 'password_reset',
         email: args.email,
-        token_preview: args.token.slice(0, 8),
+        ...(isProd
+          ? { token_preview: args.token.slice(0, 8) }
+          : { token: args.token }),
       },
       'dev mailer would send password-reset email',
     );
