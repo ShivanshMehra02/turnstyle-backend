@@ -4,7 +4,7 @@
  * and converge to `issued`. Round-2 question fodder.
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { httpOk } from '../helpers/http.js';
 import { endpoints } from '../helpers/endpoints.js';
 import { signIn, signUpBuyerViaIdentity } from '../helpers/auth.js';
@@ -16,18 +16,24 @@ describe('order: crash recovery', () => {
   const tenantId = '11111111-1111-1111-1111-111111111111';
   const eventId  = '44444444-4444-4444-4444-444444444444';
   let bearer: string;
+  const buyerEmail = `order-crash-${Date.now()}@example.test`;
 
   beforeAll(async () => {
-    await signUpBuyerViaIdentity('order-crash@example.test', 'pw-correcthorse');
-    bearer = await signIn('buyer', 'order-crash@example.test', 'pw-correcthorse');
+    await signUpBuyerViaIdentity(buyerEmail, 'pw-correcthorse');
+    bearer = await signIn('buyer', buyerEmail, 'pw-correcthorse');
+  });
+
+  afterAll(async () => {
+    // Always restore box-office even if the test fails.
+    await startService('box-office');
   });
 
   it('replays the order saga after a box-office crash', async () => {
-    const seats = await httpOk<{ seats: { id: string }[] }>(
+    const seats = await httpOk<{ data: { id: string }[] }>(
       `${endpoints.boxOffice.http}/v1/events/${eventId}/seats?status=available&limit=1`,
       { bearer, headers: { 'x-tenant-id': tenantId } },
     );
-    const seatId = seats.seats[0]!.id;
+    const seatId = seats.data[0]!.id;
 
     const order = await httpOk<{ orderId: string; paymentUrl: string }>(
       `${endpoints.boxOffice.http}/v1/orders`,

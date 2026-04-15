@@ -21,7 +21,7 @@ export async function runMembershipSyncJob(data: MembershipSyncJob): Promise<voi
     tenant_id: membership.tenant_id,
     actor_id: 'system:identity-core',
     correlation_id: data.correlation_id || randomUUID(),
-    idempotency_key: `sync-membership:${membership.id}:v${membership.version}`,
+    idempotency_key: `sync_membership:${membership.id}:${membership.version}`,
   };
   for (const target of SYNC_CHAIN) {
     const ack = await syncClient.syncMembership(target, ctx, {

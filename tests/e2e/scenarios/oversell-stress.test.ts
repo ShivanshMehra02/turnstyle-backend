@@ -15,10 +15,11 @@ describe('oversell stress', () => {
   let bearer: string;
   let eventId: string;
   let tierId: string;
+  const buyerEmail = `oversell-${Date.now()}@example.test`;
 
   beforeAll(async () => {
-    await signUpBuyerViaIdentity('oversell@example.test', 'pw-correcthorse');
-    bearer = await signIn('buyer', 'oversell@example.test', 'pw-correcthorse');
+    await signUpBuyerViaIdentity(buyerEmail, 'pw-correcthorse');
+    bearer = await signIn('buyer', buyerEmail, 'pw-correcthorse');
 
     // Provision a fresh 10-seat GA tier so we don't blow through the
     // seeded event's capacity.

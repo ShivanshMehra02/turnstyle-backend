@@ -30,6 +30,7 @@ const schema = z.object({
   // HMAC-SHA256-based scheme. Same value MUST live in identity-core's
   // env. Min length matches a 256-bit key encoded as hex.
   INTERNAL_ADMIN_HMAC_SECRET: z.string().min(32),
+  CORS_ORIGIN: z.string().default("http://localhost:5173"),
 });
 
 const env = schema.parse(process.env);

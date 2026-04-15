@@ -1,7 +1,12 @@
+PYTHON ?= $(if $(wildcard $(CURDIR)/.venv/bin/python),$(CURDIR)/.venv/bin/python,python3)
+PYTEST := $(PYTHON) -m pytest
+PROTOC := $(PYTHON) -m grpc_tools.protoc
+RUFF := $(if $(wildcard $(CURDIR)/.venv/bin/ruff),$(CURDIR)/.venv/bin/ruff,ruff)
+
 .PHONY: dev test lint db-setup db-reset proto
 
 proto:
-	python -m grpc_tools.protoc \
+	$(PROTOC) \
 	  -I proto/common -I proto/client -I proto/server \
 	  --python_out=app/grpc/generated \
 	  --grpc_python_out=app/grpc/generated \
@@ -12,10 +17,10 @@ dev:
 	uvicorn app.main:app --reload --port 3005
 
 test:
-	pytest
+	$(PYTEST)
 
 lint:
-	ruff check app tests
+	$(RUFF) check app tests
 
 # Single command, fresh-db assumption. See backend/docs/architecture/DB_SETUP.md.
 db-setup:

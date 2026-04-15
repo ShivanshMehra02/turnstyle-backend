@@ -10,7 +10,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { User } from '@/models';
-import { createUser } from '@/services/user.service';
+import { createUser, staffGroupsFor } from '@/services/user.service';
+import { TURNSTYLE_TENANT_ID } from '@/config/constants';
 import { setDeps, resetDeps } from '@/services/deps';
 import { AuthGatewayUnavailable } from '@/clients/auth-gateway-client';
 import { withTenantTxn } from '@/db/session';
@@ -34,6 +35,36 @@ const ctx = (key: string) => ({
   actor_id: 'test',
   correlation_id: 'c',
   idempotency_key: key,
+});
+
+describe('staffGroupsFor', () => {
+  it('includes platform-admin for Turnstyle tenant', () => {
+    const groups = staffGroupsFor(TURNSTYLE_TENANT_ID, 'admin');
+    expect(groups).toContain('staff');
+    expect(groups).toContain(`tenant:${TURNSTYLE_TENANT_ID}:admin`);
+    expect(groups).toContain('platform-admin');
+  });
+
+  it('does not include platform-admin for non-Turnstyle tenant', () => {
+    const otherTenant = '11111111-1111-1111-1111-111111111111';
+    const groups = staffGroupsFor(otherTenant, 'admin');
+    expect(groups).toContain('staff');
+    expect(groups).toContain(`tenant:${otherTenant}:admin`);
+    expect(groups).not.toContain('platform-admin');
+  });
+
+  it('includes the scoped role for agent', () => {
+    const tenantId = randomUUID();
+    const groups = staffGroupsFor(tenantId, 'agent');
+    expect(groups).toContain(`tenant:${tenantId}:agent`);
+  });
+
+  it('appends extra groups without duplicates', () => {
+    const tenantId = randomUUID();
+    const groups = staffGroupsFor(tenantId, 'admin', ['staff', 'custom-group']);
+    expect(groups.filter((g) => g === 'staff').length).toBe(1);
+    expect(groups).toContain('custom-group');
+  });
 });
 
 describe('user.service.createUser commit-first', () => {

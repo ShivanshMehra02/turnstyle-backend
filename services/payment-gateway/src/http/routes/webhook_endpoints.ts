@@ -12,7 +12,7 @@ import { webhookEndpoints } from "@/db/schema/webhooks";
 import { newWebhookEndpointId } from "@/lib/ids";
 import { requireSecretKey, getAccount } from "../middleware/auth";
 
-const body = z.object({
+export const createWebhookEndpointBody = z.object({
   url: z.string().url(),
   enabled_events: z.array(z.string()).nonempty(),
 });
@@ -22,7 +22,7 @@ webhookEndpointRoutes.use("*", requireSecretKey);
 
 webhookEndpointRoutes.post("/", async (c) => {
   const account = getAccount(c);
-  const input = body.parse(await c.req.json());
+  const input = createWebhookEndpointBody.parse(await c.req.json());
   const secret = `whsec_${randomBytes(24).toString("hex")}`;
 
   const inserted = await withSystem(async (tx) => {

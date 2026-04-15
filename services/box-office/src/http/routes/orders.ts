@@ -8,10 +8,10 @@
 
 import { Hono } from "hono";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { createOwnerClient, withTenant, type Tx } from "../../db";
 import { createOrder, getOrderById } from "../../db/queries/orders";
-import { buyers, orders as ordersTable } from "../../db/schema";
+import { buyers, orders as ordersTable, orderSagaEvents } from "../../db/schema";
 import {
   getEventById,
   getTierById,
@@ -36,7 +36,7 @@ import { buildOutboundCtx } from "../../grpc/utils/context";
 //   - reserved + GA mix supported
 //   - returns { order_id, status: "awaiting_payment" }; caller is
 //     expected to POST /orders/:id/pay separately
-const flatOrderSchema = z.object({
+export const flatOrderSchema = z.object({
   tenantId: z.string().uuid().optional(),
   eventId: z.string().uuid(),
   seatIds: z.array(z.string()).min(1).optional(),
@@ -71,7 +71,7 @@ const flatOrderSchema = z.object({
     }
   }
 });
-const nestedOrderSchema = z.object({
+export const nestedOrderSchema = z.object({
   event_id: z.string().uuid(),
   items: z
     .array(
@@ -133,14 +133,15 @@ export function orderRoutes(deps: OrderRoutesDeps) {
       const flat = flatOrderSchema.safeParse(body);
       const nested = !flat.success ? nestedOrderSchema.safeParse(body) : null;
       if (!flat.success && !nested?.success) {
-        return c.json(
-          {
-            error: "invalid body",
-            details:
-              nested?.error?.format() ?? flat.error.format(),
-          },
-          400,
-        );
+        // Pick the schema error that matches the caller's intent. If the body
+        // has 'items' or 'event_id', they meant nested; otherwise flat. This
+        // prevents flat submissions from seeing nested-only error paths.
+        const bodyObj = body as Record<string, unknown>;
+        const intendedNested = bodyObj && ('items' in bodyObj || 'event_id' in bodyObj);
+        const details = intendedNested
+          ? (nested?.error?.format() ?? flat.error.format())
+          : flat.error.format();
+        return c.json({ error: "invalid body", details }, 400);
       }
 
       const createOrderRecord = async (tx: Tx) => {
@@ -275,7 +276,7 @@ export function orderRoutes(deps: OrderRoutesDeps) {
     const rows = await withTenant({ tenantId }, (tx) =>
       tx.select().from(ordersTable).limit(100),
     );
-    return c.json({ orders: rows });
+    return c.json({ data: rows, pagination: { next_cursor: null } });
   });
 
   r.get("/orders/:id", async (c) => {
@@ -283,7 +284,7 @@ export function orderRoutes(deps: OrderRoutesDeps) {
     const id = c.req.param("id");
     const order = await withTenant({ tenantId }, (tx) => getOrderById(tx, id));
     if (!order) return c.json({ error: "not found" }, 404);
-    return c.json({ order });
+    return c.json(order);
   });
 
   r.get("/orders/:id/tickets", async (c) => {
@@ -359,6 +360,20 @@ export function orderRoutes(deps: OrderRoutesDeps) {
     } catch (err) {
       return c.json({ error: (err as Error).message }, 400);
     }
+  });
+
+  // ── Saga events timeline ──
+  r.get("/orders/:id/saga-events", async (c) => {
+    const tenantId = c.get("tenantId" as never) as string;
+    const orderId = c.req.param("id");
+    const events = await withTenant({ tenantId }, (tx) =>
+      tx
+        .select()
+        .from(orderSagaEvents)
+        .where(eq(orderSagaEvents.orderId, orderId))
+        .orderBy(asc(orderSagaEvents.createdAt)),
+    );
+    return c.json({ data: events });
   });
 
   return r;

@@ -5,7 +5,7 @@
  * success and the order completes.
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { httpOk } from '../helpers/http.js';
 import { endpoints } from '../helpers/endpoints.js';
 import { signIn, signUpBuyerViaIdentity } from '../helpers/auth.js';
@@ -17,14 +17,20 @@ describe('webhook retry with backoff', () => {
   const tenantId = '11111111-1111-1111-1111-111111111111';
   const eventId  = '44444444-4444-4444-4444-444444444444';
   let bearer: string;
+  const buyerEmail = `webhook-retry-${Date.now()}@example.test`;
 
   beforeAll(async () => {
-    await signUpBuyerViaIdentity('webhook-retry@example.test', 'pw-correcthorse');
-    bearer = await signIn('buyer', 'webhook-retry@example.test', 'pw-correcthorse');
+    await signUpBuyerViaIdentity(buyerEmail, 'pw-correcthorse');
+    bearer = await signIn('buyer', buyerEmail, 'pw-correcthorse');
+  });
+
+  afterAll(async () => {
+    // Always restore box-office even if the test fails.
+    await startService('box-office');
   });
 
   it('retries the webhook until box-office is back', async () => {
-    const seats = await httpOk<{ seats: { id: string }[] }>(
+    const seats = await httpOk<{ data: { id: string }[] }>(
       `${endpoints.boxOffice.http}/v1/events/${eventId}/seats?status=available&limit=1`,
       { bearer, headers: { 'x-tenant-id': tenantId } },
     );
@@ -33,8 +39,8 @@ describe('webhook retry with backoff', () => {
       {
         method: 'POST',
         bearer,
-        body: { tenantId, eventId, seatIds: [seats.seats[0]!.id] },
-        headers: { 'idempotency-key': `e2e:webhook-retry:${seats.seats[0]!.id}:1`, 'x-tenant-id': tenantId },
+        body: { tenantId, eventId, seatIds: [seats.data[0]!.id] },
+        headers: { 'idempotency-key': `e2e:webhook-retry:${seats.data[0]!.id}:1`, 'x-tenant-id': tenantId },
       },
     );
 

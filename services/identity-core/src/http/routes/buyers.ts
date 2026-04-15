@@ -12,10 +12,12 @@
 // is the second gate and cheap to over-limit with an in-memory counter.
 
 import { Router } from 'express';
+import { Buyer } from '@/models';
 import * as buyerSvc from '@/services/buyer.service';
+import { requireUser } from '../middleware/auth';
 import { asyncHandler } from '../middleware/error';
 import { buildCtx } from '../lib/request-context';
-import { invalidArgument } from '@/lib/errors';
+import { invalidArgument, notFound } from '@/lib/errors';
 
 const router = Router();
 
@@ -45,6 +47,22 @@ router.post(
       buyerId: buyer.buyer_id,
       email: buyer.email,
       replayed,
+    });
+  }),
+);
+
+router.get(
+  '/v1/buyers/:buyerId',
+  requireUser,
+  asyncHandler(async (req, res) => {
+    const buyer = await Buyer.findByPk(req.params.buyerId);
+    if (!buyer) throw notFound('buyer', req.params.buyerId);
+    res.json({
+      buyer_id: buyer.id,
+      email: buyer.email,
+      display_name: buyer.display_name ?? '',
+      version: Number(buyer.version),
+      created_at: (buyer.get('createdAt') as Date).toISOString(),
     });
   }),
 );

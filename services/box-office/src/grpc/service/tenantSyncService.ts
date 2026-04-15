@@ -12,9 +12,10 @@
 import * as grpc from "@grpc/grpc-js";
 import { sql } from "drizzle-orm";
 import { withOwner } from "../../db";
-import { tenants, buyers } from "../../db/schema";
+import { tenants, buyers, venues, sections } from "../../db/schema";
 import { syncPkg, getService } from "../utils/proto-loader";
 import { toGrpcError } from "../utils/errors";
+import { isSyncFailureForced } from "../../http/routes/__test__/sync-failure";
 
 const SyncSvc = getService(syncPkg, "turnstyle.sync.v1.TenantSyncService");
 
@@ -46,6 +47,12 @@ export function decideVersionGuard(
 
 async function syncTenant(call: any, cb: any) {
   try {
+    if (isSyncFailureForced()) {
+      return cb({
+        code: grpc.status.UNAVAILABLE,
+        message: "forced sync failure (test affordance)",
+      });
+    }
     const t = call.request.tenant;
     if (!t?.tenant_id) throw new Error("tenant_id required");
     const result = await withOwner(async (tx) => {
@@ -143,6 +150,103 @@ async function syncTicket(call: any, cb: any) {
   cb(null, ack("APPLIED", v));
 }
 
+async function syncVenue(call: any, cb: any) {
+  try {
+    const v = call.request.venue;
+    if (!v?.venue_id) throw new Error("venue_id required");
+    const result = await withOwner(async (tx) => {
+      const rows = await tx.execute(sql`
+        SELECT version FROM venues WHERE id = ${v.venue_id}
+      `);
+      const existing = (rows as unknown as Array<{ version: number }>)[0];
+      const verdict = decideVersionGuard(existing?.version, v.version);
+      if (verdict.outcome === "NOOP_STALE") {
+        return { outcome: "NOOP_STALE" as const, version: verdict.reportedVersion };
+      }
+      await tx
+        .insert(venues)
+        .values({
+          id: v.venue_id,
+          slug: v.slug ?? "",
+          name: v.name ?? "unnamed",
+          city: v.city ?? "",
+          country: v.country ?? "",
+          timezone: v.timezone ?? "UTC",
+          tenantId: v.tenant_id || null,
+          ownerType: v.owner_type || "platform",
+          version: Number(v.version),
+        })
+        .onConflictDoUpdate({
+          target: venues.id,
+          set: {
+            slug: v.slug ?? "",
+            name: v.name ?? "unnamed",
+            city: v.city ?? "",
+            country: v.country ?? "",
+            timezone: v.timezone ?? "UTC",
+            tenantId: v.tenant_id || null,
+            ownerType: v.owner_type || "platform",
+            version: Number(v.version),
+            syncedAt: new Date(),
+          },
+        });
+      return { outcome: "APPLIED" as const, version: verdict.reportedVersion };
+    });
+    cb(null, ack(result.outcome, result.version));
+  } catch (err) {
+    cb(toGrpcError(err));
+  }
+}
+
+async function syncSection(call: any, cb: any) {
+  try {
+    const s = call.request.section;
+    if (!s?.section_id) throw new Error("section_id required");
+    const result = await withOwner(async (tx) => {
+      const rows = await tx.execute(sql`
+        SELECT version FROM sections WHERE id = ${s.section_id}
+      `);
+      const existing = (rows as unknown as Array<{ version: number }>)[0];
+      const verdict = decideVersionGuard(existing?.version, s.version);
+      if (verdict.outcome === "NOOP_STALE") {
+        return { outcome: "NOOP_STALE" as const, version: verdict.reportedVersion };
+      }
+      // Check parent venue exists — if not, signal PARENT_MISSING so
+      // identity-core retries after the venue sync lands.
+      const venueRows = await tx.execute(sql`
+        SELECT id FROM venues WHERE id = ${s.venue_id}
+      `);
+      if ((venueRows as unknown as Array<any>).length === 0) {
+        return { outcome: "PARENT_MISSING" as const, version: 0 };
+      }
+      await tx
+        .insert(sections)
+        .values({
+          id: s.section_id,
+          venueId: s.venue_id,
+          name: s.name ?? "unnamed",
+          kind: s.kind ?? "reserved",
+          capacity: String(s.capacity ?? 0),
+          version: Number(s.version),
+        })
+        .onConflictDoUpdate({
+          target: sections.id,
+          set: {
+            name: s.name ?? "unnamed",
+            kind: s.kind ?? "reserved",
+            capacity: String(s.capacity ?? 0),
+            version: Number(s.version),
+            syncedAt: new Date(),
+          },
+        });
+      return { outcome: "APPLIED" as const, version: verdict.reportedVersion };
+    });
+    cb(null, ack(result.outcome, result.version));
+  } catch (err) {
+    cb(toGrpcError(err));
+  }
+}
+
 export function registerTenantSyncService(server: grpc.Server): void {
   server.addService(SyncSvc.service, {
     SyncTenant: syncTenant,
@@ -150,5 +254,7 @@ export function registerTenantSyncService(server: grpc.Server): void {
     SyncMembership: syncMembership,
     SyncBuyer: syncBuyer,
     SyncTicket: syncTicket,
+    SyncVenue: syncVenue,
+    SyncSection: syncSection,
   });
 }

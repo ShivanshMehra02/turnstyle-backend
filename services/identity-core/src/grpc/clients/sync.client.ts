@@ -143,6 +143,66 @@ export async function syncBuyer(
   return res.ack as SyncAck;
 }
 
+export async function syncVenue(
+  receiver: string,
+  ctx: RequestContext,
+  v: {
+    id: string;
+    name: string;
+    slug: string;
+    city: string;
+    country: string;
+    timezone: string;
+    tenant_id: string | null;
+    owner_type: string;
+    version: number;
+    updated_at: Date;
+  },
+): Promise<SyncAck> {
+  const client = getClient(receiver);
+  const projection = {
+    venue_id: v.id,
+    name: v.name,
+    slug: v.slug,
+    city: v.city,
+    country: v.country,
+    timezone: v.timezone,
+    tenant_id: v.tenant_id ?? '',
+    owner_type: v.owner_type,
+    version: v.version,
+    updated_at: toTimestamp(v.updated_at),
+  };
+  const res: any = await callUnary(client, 'SyncVenue', { ctx, venue: projection });
+  return res.ack as SyncAck;
+}
+
+export async function syncSection(
+  receiver: string,
+  ctx: RequestContext,
+  s: {
+    id: string;
+    venue_id: string;
+    name: string;
+    kind: string;
+    capacity: number;
+    version: number;
+    updated_at: Date;
+  },
+): Promise<SyncAck> {
+  const client = getClient(receiver);
+  const projection = {
+    section_id: s.id,
+    venue_id: s.venue_id,
+    name: s.name,
+    kind: s.kind,
+    capacity: s.capacity,
+    version: s.version,
+    updated_at: toTimestamp(s.updated_at),
+  };
+  const res: any = await callUnary(client, 'SyncSection', { ctx, section: projection });
+  return res.ack as SyncAck;
+}
+
 export function closeSyncClients(): void {
   for (const c of clientCache.values()) c.close();
   clientCache.clear();

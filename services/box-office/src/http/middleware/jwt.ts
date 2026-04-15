@@ -6,6 +6,22 @@
 // auth-gateway), NOT the buyer_id used in box-office's buyers table.
 // We resolve the real buyer_id from buyers.auth_id so that downstream
 // handlers (e.g. createOrder) use the correct FK value.
+//
+// ── Canonical JWT contract ──
+//
+// Buyer JWTs (kind: "buyer"):
+//   - `sub` = auth_id (UUID assigned by identity-core for auth-gateway).
+//   - Does NOT carry tenant_id. Buyers are platform-global.
+//   - Tenant context comes from the X-Tenant-Id header on every request.
+//   - buyer_id is resolved from buyers.auth_id using the auth_id in `sub`.
+//
+// Staff JWTs (kind: "staff"):
+//   - `sub` = user_id (identity-core's user UUID).
+//   - Carries `cognito:groups` with tenant membership/admin entries.
+//   - Tenant context: extract from groups, fall back to X-Tenant-Id header.
+//
+// This middleware currently handles buyer JWTs only. Staff JWT support
+// is handled separately where needed.
 
 import type { MiddlewareHandler } from "hono";
 import { eq } from "drizzle-orm";
@@ -13,6 +29,7 @@ import env from "@env";
 import { verifyBuyerJwt } from "../../lib/auth/jwt";
 import { createOwnerClient } from "../../db";
 import { buyers } from "../../db/schema";
+import { logger } from "../../lib/logging/logger";
 
 interface IdentityMeResponse {
   user?: {
@@ -100,9 +117,7 @@ export const jwtMiddleware: MiddlewareHandler = async (c, next) => {
     c.set("buyerId", buyerId);
     await next();
   } catch (err) {
-    return c.json(
-      { error: "invalid token", reason: (err as Error).message },
-      401,
-    );
+    logger.warn({ err: (err as Error).message }, "jwt verification failed");
+    return c.json({ error: "invalid token" }, 401);
   }
 };

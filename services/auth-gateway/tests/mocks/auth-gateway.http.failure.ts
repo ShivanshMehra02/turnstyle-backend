@@ -11,7 +11,7 @@
 //                                    `adminMode: '409'` mode
 //   PATCH/POST /_internal/admin/users/:sub/* -> 503
 //   DELETE /_internal/admin/users/:sub       -> 503
-//   GET /health                  -> 200 (the failure is at the app
+//   GET /health|/healthz|/readyz -> 200 (the failure is at the app
 //                                    layer, not the transport)
 //
 // Health is intentionally green: a failure mock that 5xx's its
@@ -57,6 +57,7 @@ function buildApp(opts: Required<FailureMockOptions>): Express {
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
+  app.get('/readyz', (_req, res) => res.json({ ok: true }));
 
   // JWKS still publishes — services calling it should not get an
   // empty key set just because the auth surface is broken.

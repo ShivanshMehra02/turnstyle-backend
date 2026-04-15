@@ -4,6 +4,8 @@
 // and the auth-seam-* scenarios.
 import { Router } from 'express';
 import passwords from './passwords';
+import passwordsResetRequest from './passwords-reset-request';
+import passwordsResetConfirm from './passwords-reset-confirm';
 import sessions from './sessions';
 import sessionsDelete from './sessions-delete';
 import sessionsRefresh from './sessions-refresh';
@@ -13,5 +15,7 @@ router.use(sessions);
 router.use(sessionsRefresh);
 router.use(sessionsDelete);
 router.use(passwords);
+router.use(passwordsResetRequest);
+router.use(passwordsResetConfirm);
 
 export default router;

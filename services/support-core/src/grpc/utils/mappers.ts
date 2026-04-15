@@ -63,19 +63,53 @@ const PRIORITY_PROTO_TO_DB: Record<TicketPriority, string> = {
   URGENT: "urgent",
 };
 
-export function categoryFromProto(c: TicketCategory): string {
+// When the gRPC bridge uses `.toObject()`, enum fields arrive as their
+// numeric proto values (e.g. 14 for TENANT_PROVISIONING_FAILURE) rather
+// than the string name. Map numbers → DB strings too.
+const CATEGORY_NUM_TO_DB: Record<number, string> = {
+  0: "other",
+  1: "buyer_inquiry",
+  2: "dispute",
+  10: "refund_failure",
+  11: "payment_stuck",
+  12: "manual_review",
+  13: "data_correction",
+  14: "tenant_provisioning_failure",
+};
+
+export function categoryFromProto(c: TicketCategory | number): string {
+  if (typeof c === "number") return CATEGORY_NUM_TO_DB[c] ?? "other";
   return CATEGORY_PROTO_TO_DB[c] ?? "other";
 }
 export function categoryToProto(c: string): TicketCategory {
   return CATEGORY_DB_TO_PROTO[c] ?? "TICKET_CATEGORY_UNSPECIFIED";
 }
-export function statusFromProto(s: TicketStatus): string {
+const STATUS_NUM_TO_DB: Record<number, string> = {
+  0: "open",
+  1: "open",
+  2: "in_progress",
+  3: "waiting_user",
+  4: "resolved",
+  5: "closed",
+};
+
+export function statusFromProto(s: TicketStatus | number): string {
+  if (typeof s === "number") return STATUS_NUM_TO_DB[s] ?? "open";
   return STATUS_PROTO_TO_DB[s] ?? "open";
 }
 export function statusToProto(s: string): TicketStatus {
   return STATUS_DB_TO_PROTO[s] ?? "TICKET_STATUS_UNSPECIFIED";
 }
-export function priorityFromProto(p: TicketPriority): string {
+const PRIORITY_NUM_TO_DB: Record<number, string> = {
+  0: "normal",
+  1: "low",
+  2: "normal",
+  3: "high",
+  4: "urgent",
+};
+
+export function priorityFromProto(p: TicketPriority | number): string {
+  if (typeof p === "number") return PRIORITY_NUM_TO_DB[p] ?? "normal";
   return PRIORITY_PROTO_TO_DB[p] ?? "normal";
 }
 export function priorityToProto(p: string): TicketPriority {

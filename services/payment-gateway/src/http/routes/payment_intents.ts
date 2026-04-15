@@ -31,7 +31,7 @@ import { parseIdempotencyKey } from "@/lib/idempotency";
 import { enqueuePendingResolve, enqueueWebhook } from "@/workers/queue";
 import { requireSecretKey, getAccount } from "../middleware/auth";
 
-const createBody = z.object({
+export const createBody = z.object({
   amount_cents: z.number().int().positive(),
   currency: z.string().length(3),
   return_url: z.string().url(),

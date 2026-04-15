@@ -9,7 +9,7 @@
 //   * FileTicket is idempotent on ctx.idempotency_key — replays return
 //     was_already_filed=true with the existing ticket.
 import { withRequestContext } from "../../db";
-import { withIdempotency } from "../../lib/idempotency";
+import { withIdempotency, computeRequestHash } from "../../lib/idempotency";
 import * as Tickets from "../../db/queries/tickets";
 import * as Comments from "../../db/queries/comments";
 import * as Events from "../../db/queries/events";
@@ -64,9 +64,16 @@ export async function fileTicket(
       // — that's exactly the case the dedicated idempotency_keys table was
       // built for.
       const idempotencyKey = `file_ticket:${ctx.tenantId}:${ctx.correlationId}`;
+      const reqHash = computeRequestHash({
+        subject: req.subject,
+        description: req.description,
+        category: req.category,
+        priority: req.priority,
+        subjectRef: req.subjectRef,
+      });
       const result = await withIdempotency<{
         ticket: ReturnType<typeof ticketRowToProto>;
-      }>(tx, idempotencyKey, "file_ticket", async () => {
+      }>(tx, idempotencyKey, "file_ticket", reqHash, async () => {
         const now = new Date();
         const category = categoryFromProto(req.category) as Category;
         const priority = priorityFromProto(req.priority) as Priority;

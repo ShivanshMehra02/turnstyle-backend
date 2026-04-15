@@ -15,17 +15,21 @@
 //
 // See docs/context/05-auth-identity-seam.md.
 
-import { randomUUID } from 'node:crypto';
-import { User, Membership } from '@/models';
-import type { UserRole } from '@/models/user.model';
-import type { MembershipRole } from '@/models/membership.model';
-import * as q from '@/db/queries/user.queries';
-import { withTenantTxn, withOwnerTxn, RequestContext } from '@/db/session';
-import { runIdempotent } from './idempotency';
-import { invalidArgument, notFound } from '@/lib/errors';
-import { getDeps } from './deps';
-import { AuthGatewayError, AuthGatewayUnavailable } from '@/clients/auth-gateway-client';
-import logger from '@/lib/logger';
+import { randomUUID } from "node:crypto";
+import { User, Membership } from "@/models";
+import type { UserRole } from "@/models/user.model";
+import type { MembershipRole } from "@/models/membership.model";
+import * as q from "@/db/queries/user.queries";
+import { withTenantTxn, withOwnerTxn, RequestContext } from "@/db/session";
+import { runIdempotent } from "./idempotency";
+import { invalidArgument, notFound } from "@/lib/errors";
+import { TURNSTYLE_TENANT_ID } from "@/config/constants";
+import { getDeps } from "./deps";
+import {
+  AuthGatewayError,
+  AuthGatewayUnavailable,
+} from "@/clients/auth-gateway-client";
+import logger from "@/lib/logger";
 
 export interface UserDTO {
   user_id: string;
@@ -49,7 +53,7 @@ function toDTO(u: User): UserDTO {
     email: u.email,
     display_name: u.name,
     version: Number(u.version),
-    created_at: (u.get('createdAt') as Date).toISOString(),
+    created_at: (u.get("createdAt") as Date).toISOString(),
   };
 }
 
@@ -57,46 +61,53 @@ export async function createUser(
   ctx: RequestContext,
   input: { email: string; display_name: string; role?: UserRole },
 ): Promise<{ user: UserDTO; temp_password: string; replayed: boolean }> {
-  if (!input.email) throw invalidArgument('email required', 'email');
-  if (!ctx.tenant_id) throw invalidArgument('ctx.tenant_id required', 'ctx.tenant_id');
+  if (!input.email) throw invalidArgument("email required", "email");
+  if (!ctx.tenant_id)
+    throw invalidArgument("ctx.tenant_id required", "ctx.tenant_id");
 
-  const role: UserRole = input.role ?? 'agent';
+  const role: UserRole = input.role ?? "agent";
   const membershipRole: MembershipRole =
-    role === 'viewer' ? 'viewer' : role === 'admin' ? 'admin' : 'agent';
+    role === "viewer" ? "viewer" : role === "admin" ? "admin" : "agent";
 
   // Phase A: durable local write inside a single txn. Idempotency lookup
   // shares the txn so a replay never double-inserts.
   const result = await withTenantTxn(ctx, async (txn) => {
-    return runIdempotent<UserResult>(txn, ctx.idempotency_key, 'create-user', input, async () => {
-      const auth_id = randomUUID();
-      const temp_password = generateTempPassword();
-      const u = await q.createUser(
-        {
-          tenant_id: ctx.tenant_id,
-          email: input.email,
-          name: input.display_name,
-          auth_id,
-        },
-        txn,
-      );
-      // user.role mirrors the invite role so `/v1/me` and any staff-
-      // directory read knows what the caller is without re-joining
-      // memberships.
-      if (role !== 'agent') {
-        await u.update({ role }, { transaction: txn });
-      }
-      // Self-membership: every staff user is a member of their home tenant.
-      await Membership.create(
-        {
-          user_id: u.id,
-          tenant_id: ctx.tenant_id,
-          role: membershipRole,
-          version: 0,
-        },
-        { transaction: txn },
-      );
-      return { user: toDTO(u), auth_id, temp_password };
-    });
+    return runIdempotent<UserResult>(
+      txn,
+      ctx.idempotency_key,
+      "create-user",
+      input,
+      async () => {
+        const auth_id = randomUUID();
+        const temp_password = generateTempPassword();
+        const u = await q.createUser(
+          {
+            tenant_id: ctx.tenant_id,
+            email: input.email,
+            name: input.display_name,
+            auth_id,
+          },
+          txn,
+        );
+        // user.role mirrors the invite role so `/v1/me` and any staff-
+        // directory read knows what the caller is without re-joining
+        // memberships.
+        if (role !== "agent") {
+          await u.update({ role }, { transaction: txn });
+        }
+        // Self-membership: every staff user is a member of their home tenant.
+        await Membership.create(
+          {
+            user_id: u.id,
+            tenant_id: ctx.tenant_id,
+            role: membershipRole,
+            version: 0,
+          },
+          { transaction: txn },
+        );
+        return { user: toDTO(u), auth_id, temp_password };
+      },
+    );
   });
 
   // Replays skip the auth-gateway call entirely — the original attempt
@@ -133,7 +144,8 @@ export function staffGroupsFor(
   extra: string[] = [],
 ): string[] {
   const scoped = `tenant:${tenantId}:${role}`;
-  const base = ['staff', scoped];
+  const base = ["staff", scoped];
+  if (tenantId === TURNSTYLE_TENANT_ID) base.push("platform-admin");
   for (const g of extra) if (!base.includes(g)) base.push(g);
   return base;
 }
@@ -149,8 +161,8 @@ async function provisionCredentialOrFile(
       sub: result.auth_id,
       email: result.user.email,
       password: result.temp_password,
-      kind: 'staff',
-      status: 'force_password_reset',
+      kind: "staff",
+      status: "force_password_reset",
       groups: staffGroupsFor(tenantId, role),
     });
     // Bare User.update would run on nucleus_services without an
@@ -159,20 +171,21 @@ async function provisionCredentialOrFile(
     // BYPASSRLS. Same reasoning for the failure path below.
     await withOwnerTxn((txn) =>
       User.update(
-        { provisioning_status: 'provisioned', provisioning_error: null as any },
+        { provisioning_status: "provisioned", provisioning_error: null as any },
         { where: { id: result.user.user_id }, transaction: txn },
       ),
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const isExpected = err instanceof AuthGatewayError || err instanceof AuthGatewayUnavailable;
+    const isExpected =
+      err instanceof AuthGatewayError || err instanceof AuthGatewayUnavailable;
     logger.error(
       { user_id: result.user.user_id, err: message, expected: isExpected },
-      'auth-gateway adminCreateUser failed; marking failed and filing ticket',
+      "auth-gateway adminCreateUser failed; marking failed and filing ticket",
     );
     await withOwnerTxn((txn) =>
       User.update(
-        { provisioning_status: 'failed', provisioning_error: message },
+        { provisioning_status: "failed", provisioning_error: message },
         { where: { id: result.user.user_id }, transaction: txn },
       ),
     );
@@ -203,12 +216,16 @@ function generateTempPassword(): string {
 //   'healed'  → row is now 'provisioned'
 //   'failed'  → still in 'failed'; reconciler will see it on the next tick
 //   'skipped' → row was not in 'failed' state when looked up
-export async function reprovisionFailedUser(userId: string): Promise<'healed' | 'failed' | 'skipped'> {
+export async function reprovisionFailedUser(
+  userId: string,
+): Promise<"healed" | "failed" | "skipped"> {
   // Read under owner so RLS doesn't hide the row — the reconciler
   // has no per-row tenant context to set.
-  const row = await withOwnerTxn((txn) => User.findByPk(userId, { transaction: txn }));
-  if (!row) return 'skipped';
-  if (row.provisioning_status !== 'failed') return 'skipped';
+  const row = await withOwnerTxn((txn) =>
+    User.findByPk(userId, { transaction: txn }),
+  );
+  if (!row) return "skipped";
+  if (row.provisioning_status !== "failed") return "skipped";
 
   const { authGateway } = getDeps();
   const newTemp = generateTempPassword();
@@ -217,16 +234,16 @@ export async function reprovisionFailedUser(userId: string): Promise<'healed' | 
       sub: row.auth_id,
       email: row.email,
       password: newTemp,
-      kind: 'staff',
-      status: 'force_password_reset',
+      kind: "staff",
+      status: "force_password_reset",
     });
     await withOwnerTxn((txn) =>
       User.update(
-        { provisioning_status: 'provisioned', provisioning_error: null as any },
+        { provisioning_status: "provisioned", provisioning_error: null as any },
         { where: { id: row.id }, transaction: txn },
       ),
     );
-    return 'healed';
+    return "healed";
   } catch (err) {
     // 409 means the credential is already in auth-gateway from an
     // earlier partial attempt. That's effectively healed — mark
@@ -234,16 +251,19 @@ export async function reprovisionFailedUser(userId: string): Promise<'healed' | 
     if (err instanceof AuthGatewayError && err.status === 409) {
       await withOwnerTxn((txn) =>
         User.update(
-          { provisioning_status: 'provisioned', provisioning_error: null as any },
+          {
+            provisioning_status: "provisioned",
+            provisioning_error: null as any,
+          },
           { where: { id: row.id }, transaction: txn },
         ),
       );
-      return 'healed';
+      return "healed";
     }
     const message = err instanceof Error ? err.message : String(err);
     logger.warn(
       { user_id: row.id, err: message },
-      'reprovisionFailedUser still failing; will retry next tick',
+      "reprovisionFailedUser still failing; will retry next tick",
     );
     await withOwnerTxn((txn) =>
       User.update(
@@ -251,7 +271,7 @@ export async function reprovisionFailedUser(userId: string): Promise<'healed' | 
         { where: { id: row.id }, transaction: txn },
       ),
     );
-    return 'failed';
+    return "failed";
   }
 }
 
@@ -259,7 +279,9 @@ export async function getUser(
   ctx: RequestContext,
   input: { user_id: string },
 ): Promise<UserDTO> {
-  const user = await withTenantTxn(ctx, (txn) => q.findUserById(input.user_id, txn));
-  if (!user) throw notFound('user', input.user_id);
+  const user = await withTenantTxn(ctx, (txn) =>
+    q.findUserById(input.user_id, txn),
+  );
+  if (!user) throw notFound("user", input.user_id);
   return toDTO(user);
 }

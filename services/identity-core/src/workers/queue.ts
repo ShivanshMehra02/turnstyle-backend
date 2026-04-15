@@ -34,6 +34,16 @@ export interface BuyerSyncJob {
   correlation_id: string;
 }
 
+export interface VenueSyncJob {
+  venue_id: string;
+  correlation_id: string;
+}
+
+export interface SectionSyncJob {
+  section_id: string;
+  correlation_id: string;
+}
+
 let connection: Redis | null = null;
 function conn(): Redis {
   if (!connection) {
@@ -45,6 +55,8 @@ function conn(): Redis {
 let tenantProvisioningQueue: Queue<TenantProvisioningJob> | null = null;
 let membershipSyncQueue: Queue<MembershipSyncJob> | null = null;
 let buyerSyncQueue: Queue<BuyerSyncJob> | null = null;
+let venueSyncQueue: Queue<VenueSyncJob> | null = null;
+let sectionSyncQueue: Queue<SectionSyncJob> | null = null;
 
 const DEFAULT_OPTS: JobsOptions = {
   attempts: 8,
@@ -77,10 +89,21 @@ export function getBuyerSyncQueue(): Queue<BuyerSyncJob> {
 }
 
 export async function enqueueTenantProvisioning(data: TenantProvisioningJob): Promise<void> {
-  await getTenantProvisioningQueue().add(
-    `tenant:${data.tenant_id}:v${data.tenant_version}`,
+  const queue = getTenantProvisioningQueue();
+  const jobId = `tenant:${data.tenant_id}:v${data.tenant_version}`;
+  const existing = await queue.getJob(jobId);
+  if (existing) {
+    const state = await existing.getState();
+    if (state === 'active' || state === 'waiting' || state === 'delayed' || state === 'waiting-children') {
+      return;
+    }
+    await existing.remove();
+  }
+
+  await queue.add(
+    jobId,
     data,
-    { ...DEFAULT_OPTS, jobId: `tenant:${data.tenant_id}:v${data.tenant_version}` },
+    { ...DEFAULT_OPTS, jobId },
   );
 }
 
@@ -92,11 +115,34 @@ export async function enqueueBuyerSync(data: BuyerSyncJob): Promise<void> {
   await getBuyerSyncQueue().add(`buyer:${data.buyer_id}`, data, DEFAULT_OPTS);
 }
 
+export function getVenueSyncQueue(): Queue<VenueSyncJob> {
+  if (!venueSyncQueue) {
+    venueSyncQueue = new Queue('identity-core.venue-sync', { connection: conn() });
+  }
+  return venueSyncQueue;
+}
+
+export function getSectionSyncQueue(): Queue<SectionSyncJob> {
+  if (!sectionSyncQueue) {
+    sectionSyncQueue = new Queue('identity-core.section-sync', { connection: conn() });
+  }
+  return sectionSyncQueue;
+}
+
+export async function enqueueVenueSync(data: VenueSyncJob): Promise<void> {
+  await getVenueSyncQueue().add(`venue:${data.venue_id}`, data, DEFAULT_OPTS);
+}
+
+export async function enqueueSectionSync(data: SectionSyncJob): Promise<void> {
+  await getSectionSyncQueue().add(`section:${data.section_id}`, data, DEFAULT_OPTS);
+}
+
 export function startWorkers(): Worker[] {
   // Lazy require to avoid circular imports (workers import this module).
   const { runTenantProvisioningJob } = require('./sync/tenant-provisioning.worker');
   const { runMembershipSyncJob } = require('./sync/membership-sync.worker');
   const { runBuyerSyncJob } = require('./sync/buyer-sync.worker');
+  const { runVenueSyncJob, runSectionSyncJob } = require('./sync/venue-sync.worker');
 
   const workers: Worker[] = [];
 
@@ -121,6 +167,20 @@ export function startWorkers(): Worker[] {
       { connection: conn(), concurrency: 8 },
     ),
   );
+  workers.push(
+    new Worker<VenueSyncJob>(
+      'identity-core.venue-sync',
+      async (job) => runVenueSyncJob(job.data),
+      { connection: conn(), concurrency: 8 },
+    ),
+  );
+  workers.push(
+    new Worker<SectionSyncJob>(
+      'identity-core.section-sync',
+      async (job) => runSectionSyncJob(job.data),
+      { connection: conn(), concurrency: 8 },
+    ),
+  );
 
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -134,7 +194,7 @@ export function startWorkers(): Worker[] {
 export async function closeQueues(workers: Worker[]): Promise<void> {
   await Promise.all(workers.map((w) => w.close()));
   await Promise.all(
-    [tenantProvisioningQueue, membershipSyncQueue, buyerSyncQueue]
+    [tenantProvisioningQueue, membershipSyncQueue, buyerSyncQueue, venueSyncQueue, sectionSyncQueue]
       .filter((q): q is Queue => !!q)
       .map((q) => q.close()),
   );

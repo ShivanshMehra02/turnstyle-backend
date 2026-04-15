@@ -54,6 +54,7 @@ const schema = z.object({
   BOX_OFFICE_GRPC_URL: z.string(),
   FULFILLMENT_CORE_GRPC_URL: z.string(),
   SCANNER_INGEST_GRPC_URL: z.string(),
+  CORS_ORIGIN: z.string().default("http://localhost:5173"),
 });
 
 const env = schema.parse(process.env);

@@ -39,7 +39,7 @@ export async function reconcileTick(now = new Date()): Promise<{ requeued: numbe
   // (1) Stalled rows.
   const stalled = await TenantSyncJob.findAll({
     where: {
-      status: { [Op.in]: ['pending', 'retryable', 'failed'] },
+      status: { [Op.in]: ['pending', 'retryable', 'failed', 'dead'] },
       [Op.or]: [
         { next_attempt_at: { [Op.lte]: now } as any },
         { next_attempt_at: { [Op.is]: null } as any },

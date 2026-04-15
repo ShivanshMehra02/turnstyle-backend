@@ -9,6 +9,7 @@
 // because @grpc/grpc-js does not yet ship a stable server-side
 // interceptor API; wrapping handlers is the established pattern.
 
+import { createHash } from "node:crypto";
 import * as grpc from "@grpc/grpc-js";
 import { Transaction } from "sequelize";
 import { withRequestContext } from "../db";
@@ -66,6 +67,10 @@ export function wrap<Req, Res>(
             code: "UNAUTHENTICATED",
           });
         }
+        // JWT verification proves the caller has a valid token. Authorization
+        // context (tenant_id, actor_id) comes from RequestContext in the proto.
+        // We don't extract claims from the JWT for gRPC handlers — that's the
+        // HTTP middleware pattern (see box-office's jwt.ts).
         await verifyJwt(auth.slice("Bearer ".length));
       }
 
@@ -76,6 +81,10 @@ export function wrap<Req, Res>(
         });
       }
 
+      const requestHash = createHash("sha256")
+        .update(JSON.stringify(call.request))
+        .digest("hex");
+
       const result = await withRequestContext(
         { tenantId: ctx?.tenant_id ?? "", userId: ctx?.actor_id },
         async (tx) => {
@@ -83,6 +92,7 @@ export function wrap<Req, Res>(
             const hit = await idempotency.lookup(
               ctx.tenant_id,
               ctx.idempotency_key,
+              requestHash,
               tx
             );
             if (hit) {
@@ -100,6 +110,7 @@ export function wrap<Req, Res>(
               ctx.tenant_id,
               ctx.idempotency_key,
               opts.operation,
+              requestHash,
               res as unknown as object,
               tx
             );

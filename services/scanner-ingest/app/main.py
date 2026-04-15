@@ -19,6 +19,8 @@ from typing import AsyncIterator
 
 import structlog
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 
 from app.config import settings
 from app.grpc.clients.fulfillment import FulfillmentClient
@@ -59,6 +61,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         log.info("shutdown_complete")
 
 
-app = FastAPI(title="scanner-ingest", lifespan=lifespan)
+app = FastAPI(title="scanner-ingest", lifespan=lifespan, docs_url=None)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin.split(","),
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "X-Request-Id", "Idempotency-Key", "Accept"],
+    expose_headers=["X-Request-Id"],
+    allow_credentials=True,
+    max_age=86400,
+)
+
 app.include_router(scan_router)
 app.include_router(health_router)
+
+
+@app.get("/docs", include_in_schema=False)
+async def scalar_docs() -> HTMLResponse:
+    return HTMLResponse(
+        """
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <title>scanner-ingest API Reference</title>
+            <meta charset="utf-8"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1"/>
+        </head>
+        <body>
+            <script id="api-reference" data-url="/openapi.json"></script>
+            <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+        </body>
+        </html>
+        """
+    )

@@ -99,6 +99,7 @@ function buildApp(
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
+  app.get('/readyz', (_req, res) => res.json({ ok: true }));
 
   app.get('/.well-known/jwks.json', (_req, res) => {
     res.json({ keys: [ctx.jwk] });

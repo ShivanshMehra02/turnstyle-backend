@@ -17,7 +17,7 @@ import {
 
 export const eventsRoutes = new Hono();
 
-const tiersQuerySchema = z.object({
+export const tiersQuerySchema = z.object({
   kind: z.enum(["reserved", "ga"]).optional(),
 });
 

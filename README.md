@@ -29,6 +29,11 @@ make test-e2e
 make test-all
 ```
 
+The first `make test-*` run also bootstraps a repo-local Python
+virtualenv under `services/scanner-ingest/.venv` and installs that
+service's dev dependencies. You only need `python3 >= 3.12` on the
+host; you do not need a global `pytest`.
+
 `make help` lists every target.
 
 ## Services and ports

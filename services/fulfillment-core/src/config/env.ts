@@ -18,6 +18,7 @@ const schema = z.object({
   NUCLEUS_SERVICES_PASSWORD: z.string().default("nucleus_services_dev"),
   AUTHENTICATED_PASSWORD: z.string().default("authenticated_dev"),
   AUTH_GATEWAY_JWKS_URL: z.string().url(),
+  AUTH_GATEWAY_ISSUER: z.string().default("https://auth.turnstyle.local"),
   // The one outbound gRPC peer (filing tickets on refund failures)
   SUPPORT_CORE_GRPC_URL: z.string(),
   // Ticket projection fan-out target for scanner-ingest.

@@ -11,14 +11,14 @@
 // `tenant:<tenantId>:<role>` via user.service.staffGroupsFor — this is
 // what scanner-ingest parses to resolve the caller's tenant on scan.
 
-import { Router } from 'express';
-import { randomUUID } from 'node:crypto';
-import * as userSvc from '@/services/user.service';
-import type { UserRole } from '@/models/user.model';
-import { requireAdmin } from '../middleware/auth';
-import { asyncHandler } from '../middleware/error';
-import { buildCtx } from '../lib/request-context';
-import { invalidArgument } from '@/lib/errors';
+import { Router } from "express";
+import { randomUUID } from "node:crypto";
+import * as userSvc from "@/services/user.service";
+import type { UserRole } from "@/models/user.model";
+import { requireTenantAdmin } from "../middleware/auth";
+import { asyncHandler } from "../middleware/error";
+import { buildCtx } from "../lib/request-context";
+import { invalidArgument } from "@/lib/errors";
 
 const router = Router();
 
@@ -26,32 +26,32 @@ function normalizeRole(input: unknown): UserRole {
   // Accept both identity-core's internal role names ('admin' | 'agent' |
   // 'viewer') AND the e2e test's shorthand ('staff' → 'agent',
   // 'owner' → 'admin'). Default to 'agent'.
-  const raw = String(input ?? 'agent').toLowerCase();
-  if (raw === 'admin' || raw === 'owner') return 'admin';
-  if (raw === 'viewer') return 'viewer';
-  return 'agent';
+  const raw = String(input ?? "agent").toLowerCase();
+  if (raw === "admin" || raw === "owner") return "admin";
+  if (raw === "viewer") return "viewer";
+  return "agent";
 }
 
 router.post(
-  '/v1/tenants/:tenantId/staff',
-  requireAdmin,
+  "/v1/tenants/:tenantId/staff",
+  requireTenantAdmin,
   asyncHandler(async (req, res) => {
     const tenantId = req.params.tenantId;
-    if (!tenantId) throw invalidArgument('tenantId required', 'tenantId');
+    if (!tenantId) throw invalidArgument("tenantId required", "tenantId");
     const { email, role, display_name } = req.body ?? {};
-    if (!email) throw invalidArgument('email required', 'email');
+    if (!email) throw invalidArgument("email required", "email");
 
     // Mutating: idempotency-key required by the domain service. The
     // e2e helper doesn't set it explicitly, so we synthesize one from
     // tenant+email — same email against same tenant must resolve to
     // the same user, which is the semantics of a staff invite anyway.
-    const ctx = buildCtx(
-      { ...req, header: req.header.bind(req) } as any,
-      { tenantId, mutating: false },
-    );
+    const ctx = buildCtx({ ...req, header: req.header.bind(req) } as any, {
+      tenantId,
+      mutating: false,
+    });
     ctx.idempotency_key =
-      req.header('idempotency-key') ||
-      req.header('x-idempotency-key') ||
+      req.header("idempotency-key") ||
+      req.header("x-idempotency-key") ||
       `invite-staff:${tenantId}:${email}`;
 
     const { user, temp_password, replayed } = await userSvc.createUser(ctx, {

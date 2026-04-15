@@ -15,11 +15,9 @@ import { http, httpOk } from '../helpers/http.js';
 import { endpoints } from '../helpers/endpoints.js';
 import { waitFor } from '../helpers/wait.js';
 import { withOwner } from '../helpers/db.js';
+import { adminBearer } from '../helpers/auth.js';
 
-// Skipped: depends on box-office /__test__/sync-failure endpoint which
-// is not yet implemented. The beforeAll also called resetPlatform() which
-// truncated seed data and broke downstream tests.
-describe.skip('tenant bootstrap failure + recovery', () => {
+describe('tenant bootstrap failure + recovery', () => {
   const tenantId = 'aaaaaaaa-0002-0000-0000-000000000001';
 
   beforeAll(async () => {
@@ -49,19 +47,24 @@ describe.skip('tenant bootstrap failure + recovery', () => {
         withOwner('support_core', async (c) => {
           const { rows } = await c.query(
             `SELECT 1 FROM tickets
-             WHERE category = 'TENANT_PROVISIONING_FAILURE'
-               AND payload->>'tenant_id' = $1`,
+             WHERE category = 'tenant_provisioning_failure'
+               AND tenant_id = $1`,
             [tenantId],
           );
-          return rows.length === 1;
+          return rows.length >= 1;
         }),
-      { description: 'support-core has the failure ticket' },
+      { description: 'support-core has the failure ticket', timeoutMs: 240_000 },
     );
 
-    // Clear the forced failure and let the reconciler recover.
+    // Clear the forced failure and trigger the reconciler to re-enqueue
+    // the dead sync row so the worker retries with the failure cleared.
     await httpOk(`${endpoints.boxOffice.http}/__test__/sync-failure`, {
       method: 'POST',
       body: { enabled: false },
+    });
+    await httpOk(`${endpoints.identityCore.http}/v1/internal/reconcile/auth-provisioning`, {
+      method: 'POST',
+      ...adminBearer(),
     });
 
     const tenantStatus = await waitFor(

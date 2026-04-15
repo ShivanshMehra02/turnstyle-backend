@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     jwt_audience: str = Field(..., alias="JWT_AUDIENCE")
 
     fulfillment_core_grpc_url: str = Field(..., alias="FULFILLMENT_CORE_GRPC_URL")
+    cors_origin: str = Field(default="http://localhost:5173", alias="CORS_ORIGIN")
 
 
 settings = Settings()  # type: ignore[call-arg]

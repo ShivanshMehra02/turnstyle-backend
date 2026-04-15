@@ -37,11 +37,31 @@ First, this is not a production platform under real tenant-creation load; it is 
 
 Second, sequentiality makes the failure story sharp: if step N fails, every step < N has succeeded and every step > N has not yet been attempted. There is no "two downstreams diverged from each other" state to reason about.
 
+## Chain ordering reference
+
+The order is defined in `services/identity-core/src/db/queries/sync-job.queries.ts`
+as `SYNC_CHAIN`:
+
+```
+1. support-core      — dead-letter ticket destination; must exist first
+2. box-office        — order catalog projections
+3. fulfillment-core  — holds/tickets projections
+4. scanner-ingest    — ticket scan projections
+```
+
+Do not reorder without updating:
+- `services/identity-core/src/db/queries/sync-job.queries.ts` (SYNC_CHAIN constant)
+- `services/identity-core/src/workers/sync/tenant-provisioning.worker.ts` (the loop)
+- `tests/e2e/scenarios/tenant-bootstrap.test.ts` (expects this order)
+
+Venue sync uses a subset chain (`VENUE_SYNC_CHAIN`): support-core,
+box-office, scanner-ingest. fulfillment-core is excluded because it
+does not hold venue projections — it sources venue data from box-office
+at query time.
+
 ## Why `support-core` is first
 
 `support-core` must be the first downstream in the chain because it is the dead-letter destination for every other downstream's failures. If `box-office.SyncTenant` fails and we want to file a `TENANT_PROVISIONING_FAILURE` ticket, `support-core` already has to know about the tenant — otherwise ticket filing itself fails and we have nothing to catch the fall. Putting `support-core` first makes it the foundation under the rest of the chain: once that step succeeds, every subsequent failure has a recoverable end state.
-
-This ordering is documented in detail in the gitignored `SETUP.md` — that is deliberate. We want round-1 candidates to notice the ordering matters and reason about why, not to read the answer in the committed docs.
 
 ## Pull-based reconciliation
 

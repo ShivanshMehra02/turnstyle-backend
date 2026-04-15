@@ -105,6 +105,16 @@ describeIfDb('mock counterparty shape parity', () => {
     expect(typeof (mockBody.keys as unknown[])[0]).toBe('object');
   });
 
+  it('GET /readyz shape matches the mock', async () => {
+    const realRes = await request(realApp).get('/readyz');
+    expect(realRes.status).toBe(200);
+
+    const mockRes = await fetch(`${mock.url}/readyz`);
+    const mockBody = (await mockRes.json()) as Record<string, unknown>;
+
+    expect(shapeOf(mockBody)).toEqual(shapeOf(realRes.body));
+  });
+
   it('POST /_internal/admin/users response shape matches the mock', async () => {
     const sub = randomUUID();
     const realRes = await provisionReal(realApp, {

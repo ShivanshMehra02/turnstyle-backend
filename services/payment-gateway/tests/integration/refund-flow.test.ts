@@ -5,8 +5,10 @@ import { app, authHeaders, DEMO } from "../helpers/app";
 import { withSystem, closeDb } from "@/db";
 import { charges, paymentIntents } from "@/db/schema/payment_intents";
 import { webhookDeliveries } from "@/db/schema/webhooks";
+import { closeQueues } from "@/workers/queue";
 
 afterAll(async () => {
+  await closeQueues();
   await closeDb();
 });
 

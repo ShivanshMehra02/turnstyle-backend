@@ -1,5 +1,24 @@
 # Handoff: Turnstyle backend, schema layer → service layer
 
+## Quick start for assessment candidates
+
+1. `make up` — boots Postgres + Redis.
+2. `make db-migrate-all` — runs all migrations.
+3. `make seed` — deterministic dev data.
+4. `make dev` — starts all 7 services.
+5. `make test-e2e` — runs the full e2e suite.
+
+Key files to read first:
+- `docs/architecture/OVERVIEW.md` — system diagram
+- `docs/architecture/ORDER_SAGA.md` — the order lifecycle
+- `docs/architecture/STATE_SYNC.md` — tenant provisioning chain
+- `docs/architecture/JWT_CONTRACT.md` — auth contract
+- `docs/architecture/IDEMPOTENCY.md` — idempotency patterns
+
+The codebase has 7 services. For the reschedule event flow, you will
+primarily work in box-office (order + event management) and
+fulfillment-core (holds + tickets). Start there.
+
 This is a handoff doc set from the schema-design pass (April 2026) to
 whoever is implementing the actual service logic. The whole repo is a
 **fictional interview codebase for Nucleus Cloud hiring** — Abhi is

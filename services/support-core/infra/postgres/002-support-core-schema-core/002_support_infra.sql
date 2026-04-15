@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at    timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS request_hash TEXT;
+
 ALTER TABLE idempotency_keys ENABLE ROW LEVEL SECURITY;
 
 -- Service-role only. The handler is responsible for tenant scoping at

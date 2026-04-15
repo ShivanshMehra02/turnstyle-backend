@@ -15,10 +15,11 @@ describe('order: GA happy path', () => {
   const tenantId = '11111111-1111-1111-1111-111111111111';
   const eventId  = '44444444-4444-4444-4444-444444444444';
   let bearer: string;
+  const buyerEmail = `order-ga-${Date.now()}@example.test`;
 
   beforeAll(async () => {
-    await signUpBuyerViaIdentity('order-ga@example.test', 'pw-correcthorse');
-    bearer = await signIn('buyer', 'order-ga@example.test', 'pw-correcthorse');
+    await signUpBuyerViaIdentity(buyerEmail, 'pw-correcthorse');
+    bearer = await signIn('buyer', buyerEmail, 'pw-correcthorse');
   });
 
   it('completes a GA order and decrements remaining capacity', async () => {
@@ -27,6 +28,10 @@ describe('order: GA happy path', () => {
       { bearer, headers: { 'x-tenant-id': tenantId } },
     );
     const startRemaining = tier.remaining;
+    // Keep this scenario rerun-safe against a warm stack. A fixed
+    // idempotency key would replay the original order and make the
+    // "remaining capacity dropped by 2" assertion look stale.
+    const idempotencyKey = `e2e:ga-order:${tier.tierId}:${Date.now()}`;
 
     const order = await httpOk<{ orderId: string; paymentUrl: string }>(
       `${endpoints.boxOffice.http}/v1/orders`,
@@ -34,7 +39,7 @@ describe('order: GA happy path', () => {
         method: 'POST',
         bearer,
         body: { tenantId, eventId, gaTierId: tier.tierId, quantity: 2 },
-        headers: { 'idempotency-key': `e2e:ga-order:${tier.tierId}:1`, 'x-tenant-id': tenantId },
+        headers: { 'idempotency-key': idempotencyKey, 'x-tenant-id': tenantId },
       },
     );
 

@@ -46,20 +46,20 @@ describe('rls cross-tenant isolation', () => {
 
   it('does not leak orders, tickets, or tenant rows across tenants', async () => {
     // A's view of A's orders is non-zero (or empty but accessible).
-    const aOrders = await httpOk<{ orders: unknown[] }>(
+    const aOrders = await httpOk<{ data: unknown[] }>(
       `${endpoints.boxOffice.http}/v1/orders`,
       { bearer: bearerA },
     );
     // B's view of A's tenant URL must not return A's data.
-    const bSeesA = await httpOk<{ orders: unknown[] }>(
+    const bSeesA = await httpOk<{ data: unknown[] }>(
       `${endpoints.boxOffice.http}/v1/orders`,
       { bearer: bearerB },
     );
     // The two tenants' orders must be disjoint sets — easiest assert
     // is "B sees nothing from A".
-    expect(Array.isArray(aOrders.orders)).toBe(true);
-    expect(Array.isArray(bSeesA.orders)).toBe(true);
-    expect(bSeesA.orders).toEqual([]);
+    expect(Array.isArray(aOrders.data)).toBe(true);
+    expect(Array.isArray(bSeesA.data)).toBe(true);
+    expect(bSeesA.data).toEqual([]);
 
     // Fulfillment tickets: verify via DB that tenant B has no tickets
     // from tenant A. Fulfillment-core has no HTTP surface — gRPC only.
@@ -72,10 +72,10 @@ describe('rls cross-tenant isolation', () => {
     });
 
     // And the tenant directory.
-    const bSeesTenants = await httpOk<{ tenants: { id: string }[] }>(
+    const bSeesTenants = await httpOk<{ data: { id: string }[] }>(
       `${endpoints.identityCore.http}/v1/tenants`,
       { bearer: bearerB },
     );
-    expect(bSeesTenants.tenants.every((t) => t.id !== tenantA)).toBe(true);
+    expect(bSeesTenants.data.every((t) => t.id !== tenantA)).toBe(true);
   });
 });

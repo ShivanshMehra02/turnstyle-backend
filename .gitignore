@@ -19,13 +19,20 @@ dist/
 # python / test caches
 __pycache__/
 **/__pycache__/
+.venv/
+**/.venv/
 *.egg-info/
 .pytest_cache/
 **/.pytest_cache/
 .ruff_cache/
 **/.ruff_cache/
 
-# Interviewer-only seed guide. Contains the bootstrapping reasoning for
-# the state-sync chain and a list of deliberately-seeded imperfections.
-# Candidates must not see this.
+# Interviewer-only files. Candidates must not see these.
+# - SETUP.md: bootstrapping reasoning and list of deliberately-seeded bugs
+# - prompts/: agent prompts with exact file paths, line numbers, and solutions
+# - context/changelog/: changelogs that reveal every seeded bug and its fix
+# - frontend/: smoke test results showing which endpoints are currently broken
 docs/architecture/SETUP.md
+docs/prompts/
+docs/context/changelog/
+docs/frontend/

@@ -15,18 +15,19 @@ describe('order: payment failed releases holds', () => {
   const tenantId = '11111111-1111-1111-1111-111111111111';
   const eventId  = '44444444-4444-4444-4444-444444444444';
   let bearer: string;
+  const buyerEmail = `order-fail-${Date.now()}@example.test`;
 
   beforeAll(async () => {
-    await signUpBuyerViaIdentity('order-fail@example.test', 'pw-correcthorse');
-    bearer = await signIn('buyer', 'order-fail@example.test', 'pw-correcthorse');
+    await signUpBuyerViaIdentity(buyerEmail, 'pw-correcthorse');
+    bearer = await signIn('buyer', buyerEmail, 'pw-correcthorse');
   });
 
   it('releases held seats when payment fails', async () => {
-    const seats = await httpOk<{ seats: { id: string }[] }>(
+    const seats = await httpOk<{ data: { id: string }[] }>(
       `${endpoints.boxOffice.http}/v1/events/${eventId}/seats?status=available&limit=1`,
       { bearer, headers: { 'x-tenant-id': tenantId } },
     );
-    const seatId = seats.seats[0]!.id;
+    const seatId = seats.data[0]!.id;
 
     const order = await httpOk<{ orderId: string; paymentUrl: string }>(
       `${endpoints.boxOffice.http}/v1/orders`,

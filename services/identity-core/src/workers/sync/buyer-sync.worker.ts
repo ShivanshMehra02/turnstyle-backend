@@ -19,7 +19,7 @@ export async function runBuyerSyncJob(data: BuyerSyncJob): Promise<void> {
     tenant_id: '',
     actor_id: 'system:identity-core',
     correlation_id: data.correlation_id || randomUUID(),
-    idempotency_key: `sync-buyer:${buyer.id}:v${buyer.version}`,
+    idempotency_key: `sync_buyer:${buyer.id}:${buyer.version}`,
   };
   for (const target of SYNC_CHAIN) {
     await syncClient.syncBuyer(target, ctx, {

@@ -89,7 +89,12 @@ async def _push_one(
     redemption: Redemption,
     ticket: TicketProjection,
     backoff: _Backoff,
-) -> None:
+) -> bool:
+    # Fixed attempt=1: we don't increment across worker retries because
+    # fulfillment-core's dedupe is keyed on the full key string. If we
+    # incremented, each retry would bypass the dedupe and re-execute.
+    # The worker IS the only caller of this key pattern, so collisions
+    # are not possible across callers.
     rpc_ctx = RpcContext(
         tenant_id=str(tenant_id),
         actor_id="system:pushback-worker",
@@ -112,17 +117,18 @@ async def _push_one(
         )
     except FulfillmentUnavailable:
         backoff.fail(redemption.id)
-        return
+        return False
     except FulfillmentError as e:
         log.warning(
             "pushback_failed", redemption_id=str(redemption.id), error=str(e)
         )
         backoff.fail(redemption.id)
-        return
+        return False
 
     async with session_scope(tenant_id=str(tenant_id)) as s:
         await queries.mark_redemption_pushed(s, redemption.id)
     backoff.succeed(redemption.id)
+    return True
 
 
 async def _drain_tenant(
@@ -130,7 +136,7 @@ async def _drain_tenant(
     tenant_id: uuid.UUID,
     backoff: _Backoff,
     batch: int,
-) -> None:
+) -> tuple[int, int, int]:
     async with session_scope(tenant_id=str(tenant_id)) as s:
         pending = await queries.list_pending_pushback(
             s, tenant_id=tenant_id, limit=batch
@@ -144,16 +150,26 @@ async def _drain_tenant(
             if t is not None:
                 tickets[tid] = t
 
+    pushed = 0
+    skipped = 0
+    failed = 0
     for redemption in pending:
         if not backoff.ready(redemption.id):
+            skipped += 1
             continue
         ticket = tickets.get(redemption.ticket_id)
         if ticket is None:
             # The FK guarantees this row exists in DB; if we couldn't
             # load it, it's a transient connection issue — skip and
             # retry next tick.
+            skipped += 1
             continue
-        await _push_one(fulfillment, tenant_id, redemption, ticket, backoff)
+        ok = await _push_one(fulfillment, tenant_id, redemption, ticket, backoff)
+        if ok:
+            pushed += 1
+        else:
+            failed += 1
+    return pushed, skipped, failed
 
 
 async def run_pushback_loop(
@@ -175,8 +191,23 @@ async def run_pushback_loop(
                 # without needing owner bypass.
                 async with session_scope(tenant_id=None) as s:
                     tenant_ids = await queries.list_active_tenant_ids(s)
+                total_pushed = 0
+                total_skipped = 0
+                total_failed = 0
                 for tid in tenant_ids:
-                    await _drain_tenant(fulfillment, tid, backoff, batch)
+                    pushed, skipped, failed = await _drain_tenant(
+                        fulfillment, tid, backoff, batch
+                    )
+                    total_pushed += pushed
+                    total_skipped += skipped
+                    total_failed += failed
+                log.info(
+                    "pushback_tick_complete",
+                    tenants_scanned=len(tenant_ids),
+                    pushed=total_pushed,
+                    skipped=total_skipped,
+                    failed=total_failed,
+                )
             except Exception as e:  # noqa: BLE001
                 log.warning("pushback_tick_error", error=str(e))
             try:

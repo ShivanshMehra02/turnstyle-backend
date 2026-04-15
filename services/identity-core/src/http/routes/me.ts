@@ -113,4 +113,100 @@ router.get(
   }),
 );
 
+router.patch(
+  '/v1/me',
+  requireUser,
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const { display_name } = req.body ?? {};
+
+    // Dev-admin stub — nothing to update.
+    if (auth.isDevAdmin) {
+      res.json({
+        user: {
+          user_id: 'dev-admin',
+          email: 'dev-admin@turnstyle.local',
+          display_name: display_name ?? 'Dev Admin',
+          kind: 'staff',
+          groups: auth.groups,
+        },
+        memberships: [],
+      });
+      return;
+    }
+
+    const result = await withOwnerTxn(async (txn) => {
+      if (auth.kind !== 'buyer') {
+        const user = await User.findOne({
+          where: { auth_id: auth.sub },
+          transaction: txn,
+        });
+        if (user) {
+          if (display_name !== undefined) {
+            await user.update({ name: String(display_name) }, { transaction: txn });
+          }
+          const memberships = await Membership.findAll({
+            where: { user_id: user.id, revoked_at: { [Op.is]: null } as any },
+            include: [{ model: Tenant, required: true }],
+            transaction: txn,
+          });
+          return {
+            kind: 'staff' as const,
+            row: user,
+            memberships: memberships.map((m) => ({
+              tenant_id: m.tenant_id,
+              tenant_name: m.tenant?.name ?? '',
+              role: m.role,
+            })),
+          };
+        }
+      }
+      const buyer = await Buyer.findOne({
+        where: { auth_id: auth.sub },
+        transaction: txn,
+      });
+      if (buyer) {
+        if (display_name !== undefined) {
+          await buyer.update({ display_name: String(display_name) }, { transaction: txn });
+        }
+        return { kind: 'buyer' as const, row: buyer, memberships: [] };
+      }
+      return null;
+    });
+
+    if (!result) {
+      res.status(404).json({ error: 'user not found for this token' });
+      return;
+    }
+
+    if (result.kind === 'staff') {
+      const u = result.row as InstanceType<typeof User>;
+      res.json({
+        user: {
+          user_id: u.id,
+          email: u.email,
+          display_name: u.name,
+          kind: 'staff' as const,
+          role: u.role,
+          groups: auth.groups,
+        },
+        memberships: result.memberships,
+      });
+      return;
+    }
+
+    const b = result.row as InstanceType<typeof Buyer>;
+    res.json({
+      user: {
+        user_id: b.id,
+        email: b.email,
+        display_name: b.display_name ?? '',
+        kind: 'buyer' as const,
+        groups: auth.groups,
+      },
+      memberships: [],
+    });
+  }),
+);
+
 export default router;

@@ -39,6 +39,11 @@ class IdempotencyKey extends Model {
   @Column({ type: DataType.STRING(64), allowNull: false })
   operation!: string;
 
+  // SHA-256 hex digest of JSON.stringify(request). Used to detect
+  // key reuse with a different request body (→ ALREADY_EXISTS).
+  @Column({ type: DataType.STRING(64), allowNull: true })
+  request_hash?: string;
+
   // Serialized response. Replays return this verbatim with
   // `was_already_*` set to true.
   @Column({ type: DataType.JSONB, allowNull: false })

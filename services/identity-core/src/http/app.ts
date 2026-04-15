@@ -17,15 +17,22 @@
 // docs/context/04-rls-and-roles.md apply uniformly.
 
 import express, { type Express } from 'express';
+import cors from 'cors';
+import { apiReference } from '@scalar/express-api-reference';
 import healthRouter from './routes/health';
 import tenantsRouter from './routes/tenants';
 import staffRouter from './routes/staff';
 import buyersRouter from './routes/buyers';
 import meRouter from './routes/me';
 import reconcileRouter from './routes/reconcile';
+import venuesRouter from './routes/venues';
+import teamRouter from './routes/team';
+import organizerRegisterRouter from './routes/organizer-register';
 import { errorMiddleware } from './middleware/error';
 import { maybeAuth } from './middleware/auth';
 import logger from '@/lib/logger';
+import env from '@/config/env';
+import { buildOpenApiSpec } from './openapi/spec';
 
 export function buildHttpApp(): Express {
   const app = express();
@@ -42,6 +49,22 @@ export function buildHttpApp(): Express {
     next();
   });
 
+  app.use(cors({
+    origin: env.CORS_ORIGIN.split(','),
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'X-Tenant-Id', 'X-Request-Id', 'Idempotency-Key', 'Accept'],
+    exposedHeaders: ['X-Request-Id'],
+    credentials: true,
+    maxAge: 86400,
+  }));
+
+  // OpenAPI docs — unauthenticated, before auth middleware.
+  app.get('/openapi.json', (_req, res) => res.json(buildOpenApiSpec()));
+  app.use(
+    '/docs',
+    apiReference({ spec: { url: '/openapi.json' }, pageTitle: 'Identity Core API Reference' }),
+  );
+
   // Pre-parse any Authorization header for routes that care (some
   // handlers gate on presence without mandating validity). The strict
   // require* middleware still fires per-route.
@@ -53,6 +76,9 @@ export function buildHttpApp(): Express {
   app.use(buyersRouter);
   app.use(meRouter);
   app.use(reconcileRouter);
+  app.use(venuesRouter);
+  app.use(teamRouter);
+  app.use(organizerRegisterRouter);
 
   app.use((req, res) => {
     res.status(404).json({ error: 'not found', path: req.path });

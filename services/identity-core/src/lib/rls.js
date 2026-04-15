@@ -60,8 +60,54 @@ async function dropTablePolicies(queryInterface, table) {
   `);
 }
 
+// Venue ownership hybrid: platform venues (tenant_id IS NULL) are visible
+// to everyone; organizer venues are scoped to the owning tenant. Sections
+// and seats inherit visibility transitively through venue_id.
+async function applyVenueOwnershipPolicies(queryInterface, table) {
+  const sql = `
+    ALTER TABLE "${table}" ENABLE ROW LEVEL SECURITY;
+
+    CREATE POLICY "${table}_owner_access" ON "${table}"
+      AS PERMISSIVE FOR ALL TO nucleus_owner
+      USING (true) WITH CHECK (true);
+
+    CREATE POLICY "${table}_authenticated_access" ON "${table}"
+      AS PERMISSIVE FOR SELECT TO authenticated
+      USING (tenant_id IS NULL OR tenant_id = ANY (SELECT * FROM auth.user_tenant_ids(auth.get_user_id())));
+
+    CREATE POLICY "${table}_system_access" ON "${table}"
+      AS PERMISSIVE FOR ALL TO nucleus_services
+      USING (tenant_id IS NULL OR tenant_id = auth.get_tenant_id())
+      WITH CHECK (tenant_id IS NULL OR tenant_id = auth.get_tenant_id());
+
+    GRANT SELECT, INSERT, UPDATE, DELETE ON "${table}" TO authenticated, nucleus_services;
+  `;
+  await queryInterface.sequelize.query(sql);
+}
+
+// Transitive venue ownership for child tables (sections, seats) that
+// inherit visibility through their venue_id → venues join.
+async function applyVenueChildPolicies(queryInterface, table) {
+  const sql = `
+    ALTER TABLE "${table}" ENABLE ROW LEVEL SECURITY;
+
+    CREATE POLICY "${table}_owner_access" ON "${table}"
+      AS PERMISSIVE FOR ALL TO nucleus_owner
+      USING (true) WITH CHECK (true);
+
+    CREATE POLICY "${table}_system_access" ON "${table}"
+      AS PERMISSIVE FOR ALL TO nucleus_services
+      USING (true) WITH CHECK (true);
+
+    GRANT SELECT, INSERT, UPDATE, DELETE ON "${table}" TO nucleus_services;
+  `;
+  await queryInterface.sequelize.query(sql);
+}
+
 module.exports = {
   applyTenantPolicies,
   applyVendorPolicies,
+  applyVenueOwnershipPolicies,
+  applyVenueChildPolicies,
   dropTablePolicies,
 };

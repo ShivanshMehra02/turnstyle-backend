@@ -10,7 +10,7 @@ import { newRefundId, newWebhookEventId } from "@/lib/ids";
 import { enqueueWebhook } from "@/workers/queue";
 import { requireSecretKey, getAccount } from "../middleware/auth";
 
-const body = z.object({
+export const createRefundBody = z.object({
   charge: z.string(),
   amount_cents: z.number().int().positive().optional(),
   reason: z.string().optional(),
@@ -33,7 +33,7 @@ function serializeRefund(row: typeof refunds.$inferSelect) {
 
 refundRoutes.post("/", async (c) => {
   const account = getAccount(c);
-  const input = body.parse(await c.req.json());
+  const input = createRefundBody.parse(await c.req.json());
   const idempotencyKey = c.req.header("idempotency-key") ?? null;
 
   const { row, charge, deliveryIds, replayed } = await withSystem(async (tx) => {

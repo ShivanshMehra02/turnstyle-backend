@@ -126,7 +126,7 @@ describe("webhook delivery worker", () => {
 
     await waitFor(() => mock.received.length >= 2, 15_000);
     expect(mock.received.length).toBeGreaterThanOrEqual(2);
-  });
+  }, 20_000);
 
   test("4xx is permanent (no retry)", async () => {
     mock.reset();

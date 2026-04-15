@@ -35,10 +35,29 @@ export async function signUpBuyerViaIdentity(email: string, password: string) {
   );
 }
 
+export async function registerOrganizer(
+  email: string,
+  password: string,
+  orgName: string,
+  displayName?: string,
+) {
+  return httpOk<{ tenantId: string; userId: string; email: string; replayed: boolean }>(
+    `${endpoints.identityCore.http}/v1/organizers/register`,
+    {
+      method: 'POST',
+      body: { email, password, org_name: orgName, display_name: displayName },
+    },
+  );
+}
+
+export async function platformAdminSignIn(): Promise<string> {
+  return signIn('staff', 'sysadmin@turnstyle.local', 'admin-pw');
+}
+
 export async function inviteStaffViaIdentity(
   tenantId: string,
   email: string,
-  role: 'owner' | 'admin' | 'staff',
+  role: 'owner' | 'admin' | 'agent' | 'viewer',
   bearer: string,
 ) {
   return httpOk<{ userId: string; tempPassword: string }>(

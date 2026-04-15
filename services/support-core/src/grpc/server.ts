@@ -121,6 +121,8 @@ function jsonifyServiceDef(serviceDef: any): any {
 import * as support_pb from "./generated/server/support_pb";
 // @ts-ignore
 import * as sync_pb from "./generated/server/sync_pb";
+// @ts-ignore
+import { Timestamp } from "google-protobuf/google/protobuf/timestamp_pb";
 
 /**
  * Create a grpc handleUnaryCall that:
@@ -161,6 +163,18 @@ function fromPlainObject<T>(ResponseClass: any, plain: any, pbModule?: any): T {
     const setter = `set${pascal}`;
     if (typeof (msg as any)[setter] !== "function") continue;
 
+    // --- ISO timestamp string → google.protobuf.Timestamp ---
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+      const ms = new Date(value).getTime();
+      if (!isNaN(ms)) {
+        const ts = new Timestamp();
+        ts.setSeconds(Math.floor(ms / 1000));
+        ts.setNanos((ms % 1000) * 1e6);
+        (msg as any)[setter](ts);
+        continue;
+      }
+    }
+
     // --- nested message (object, not array) ---
     if (typeof value === "object" && !Array.isArray(value)) {
       const getter = `get${pascal}`;
@@ -199,14 +213,31 @@ function fromPlainObject<T>(ResponseClass: any, plain: any, pbModule?: any): T {
 
     // --- enum string→number ---
     if (typeof value === "string") {
-      const enumMap = ResponseClass[pascal];
-      if (enumMap && typeof enumMap === "object" && !Array.isArray(enumMap)) {
-        const enumKey = value.toUpperCase();
-        if (enumKey in enumMap) {
-          (msg as any)[setter](enumMap[enumKey]);
-          continue;
+      // Try the response class first (nested enums), then fall back to
+      // the pb module's top-level enum maps (e.g. support_pb.TicketCategory).
+      let resolved = false;
+      for (const source of [ResponseClass, pbModule]) {
+        if (!source) continue;
+        // Check both exact pascal match and common proto naming patterns:
+        // field "category" → TicketCategory, field "status" → TicketStatus, etc.
+        for (const [enumName, enumMap] of Object.entries(source)) {
+          if (
+            typeof enumMap === "object" &&
+            enumMap !== null &&
+            !Array.isArray(enumMap) &&
+            enumName.endsWith(pascal)
+          ) {
+            const enumKey = value.toUpperCase();
+            if (enumKey in (enumMap as Record<string, unknown>)) {
+              (msg as any)[setter]((enumMap as Record<string, number>)[enumKey]);
+              resolved = true;
+              break;
+            }
+          }
         }
+        if (resolved) break;
       }
+      if (resolved) continue;
     }
 
     (msg as any)[setter](value);

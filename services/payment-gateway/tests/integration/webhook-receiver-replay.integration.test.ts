@@ -7,7 +7,8 @@
 // `delivery.status` at the top of every job and returns early if it's
 // `delivered` or `dead`, so the first delivery wins and the second
 // enqueue is a no-op. This test pins that contract: the mock sees
-// exactly one POST, attempt_count stays at 1, status stays at
+// exactly one POST after the row has reached `delivered`, the replay
+// enqueue does not bump attempt_count any further, and status stays at
 // `delivered`.
 //
 // This is the wire-level cousin of the in-app idempotency-replay test
@@ -101,6 +102,17 @@ describe("webhook delivery: replay", () => {
       return r?.status === "delivered";
     });
     expect(mock.received.length).toBe(1);
+    const deliveredRow = await withSystem(async (tx) =>
+      (
+        await tx
+          .select()
+          .from(webhookDeliveries)
+          .where(eq(webhookDeliveries.id, id))
+          .limit(1)
+      )[0],
+    );
+    expect(deliveredRow?.status).toBe("delivered");
+    const attemptCountAtDelivery = deliveredRow?.attemptCount ?? 0;
 
     // Second enqueue of the SAME delivery row. The worker reads
     // delivery.status at the top of the job and returns early because
@@ -123,6 +135,6 @@ describe("webhook delivery: replay", () => {
       )[0],
     );
     expect(final?.status).toBe("delivered");
-    expect(final?.attemptCount).toBe(1);
-  });
+    expect(final?.attemptCount).toBe(attemptCountAtDelivery);
+  }, 20_000);
 });

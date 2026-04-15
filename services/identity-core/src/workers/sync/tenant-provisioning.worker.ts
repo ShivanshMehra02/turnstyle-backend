@@ -36,6 +36,9 @@ export async function runTenantProvisioningJob(data: TenantProvisioningJob): Pro
   // The receiver-side version-guarded upsert (incoming.version > local
   // .version) is what makes this safe even if the same row is processed
   // twice across worker restarts.
+  // Sequential chain: support-core -> box-office -> fulfillment-core ->
+  // scanner-ingest. Order is locked — see SYNC_CHAIN definition in
+  // sync-job.queries.ts for the full rationale.
   for (const target of SYNC_CHAIN) {
     const claimed = await claimAndProcess(data.tenant_id, data.tenant_version, target);
     if (!claimed) {
@@ -92,12 +95,12 @@ async function claimAndProcess(
 
     const rows: any[] = await sequelize.query(
       `
-      SELECT id, attempt_count
+      SELECT id, attempt_count, status
       FROM tenant_sync_jobs
       WHERE tenant_id = $1
         AND tenant_version = $2
         AND target_service = $3
-        AND status IN ('pending', 'retryable', 'failed', 'in_progress')
+        AND status IN ('pending', 'retryable', 'failed', 'in_progress', 'dead')
       ORDER BY chain_position ASC
       LIMIT 1
       FOR UPDATE SKIP LOCKED
@@ -106,7 +109,8 @@ async function claimAndProcess(
     );
     if (rows.length === 0) return null;
     const row = rows[0];
-    const nextAttempt = row.attempt_count + 1;
+    // Reset attempt count when reclaiming a dead row (reconciler revival).
+    const nextAttempt = row.status === 'dead' ? 1 : row.attempt_count + 1;
 
     await sequelize.query(
       `UPDATE tenant_sync_jobs SET status = 'in_progress', attempt_count = $1, updated_at = NOW() WHERE id = $2`,
@@ -151,7 +155,7 @@ async function claimAndProcess(
     tenant_id: tenantId,
     actor_id: 'system:identity-core',
     correlation_id: randomUUID(),
-    idempotency_key: `sync-tenant:${tenantId}:v${tenantVersion}:${target}`,
+    idempotency_key: `sync_tenant:${tenantId}:v${tenantVersion}:${target}`,
   };
 
   // Phase 2: the RPC. Happens with NO open txn — a network failure

@@ -22,6 +22,27 @@
       "when": 1775718557091,
       "tag": "0002_lazy_zaladane",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1776000672930,
+      "tag": "0003_swift_wilson_fisk",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1776059901475,
+      "tag": "0004_even_triton",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1776068380200,
+      "tag": "0005_mushy_lenny_balinger",
+      "breakpoints": true
     }
   ]
 }

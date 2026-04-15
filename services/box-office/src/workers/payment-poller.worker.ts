@@ -11,7 +11,7 @@ import { Worker, Queue, type Job } from "bullmq";
 import type IORedis from "ioredis";
 import { sql } from "drizzle-orm";
 import { QUEUE_NAMES } from "./queues";
-import { withSystem } from "../db";
+import { withSystem, withTenant } from "../db";
 import type { PaymentGatewayClient } from "../sagas/paymentGateway";
 import { logger } from "../lib/logging/logger";
 
@@ -35,13 +35,27 @@ export function startPaymentPollerWorker(
       // runs under a per-tenant withTenant tx.
       const rows = await withSystem(async (tx) => {
         return (await tx.execute(sql`
-          SELECT order_id AS id, payment_intent_id
+          SELECT order_id AS id, tenant_id, payment_intent_id
             FROM auth.find_orders_awaiting_payment_poll(50, 300)
-        `)) as unknown as Array<{ id: string; payment_intent_id: string }>;
+        `)) as unknown as Array<{ id: string; tenant_id: string; payment_intent_id: string }>;
       });
 
       for (const row of rows) {
         try {
+          // Guard read: re-check the order's current status before the
+          // (potentially expensive) intent lookup. If a webhook arrived
+          // between the scan and now, the order may have already moved.
+          const current = await withTenant({ tenantId: row.tenant_id }, async (tx) => {
+            const rows = await tx.execute(sql`
+              SELECT status FROM orders WHERE id = ${row.id} FOR UPDATE
+            `);
+            return (rows as any)[0];
+          });
+          if (!current || current.status !== 'awaiting_payment') {
+            logger.info({ orderId: row.id, status: current?.status }, "payment-poller: order moved, skip");
+            continue;
+          }
+
           const intent = await deps.paymentGateway.getIntent(row.payment_intent_id);
           if (intent.status === "succeeded" || intent.status === "failed") {
             // Reuse the inbox path so the saga has the same audit trail

@@ -14,7 +14,7 @@ directory — read those after you've got the stack running.
 
 - Docker Desktop (or any docker-compose v2 environment)
 - `make`
-- For host-side iteration: `node >= 20`, `bun >= 1.1`, `python >= 3.12`
+- For host-side iteration: `node >= 20`, `bun >= 1.1`, `python3 >= 3.12`
 
 You do NOT need a local Postgres or Redis — they run in containers.
 
@@ -31,13 +31,14 @@ make seed                   # deterministic dev fixtures
 make dev                    # bring up the full stack
 ```
 
-When `make dev` returns, every service is up. Hit a few health
-endpoints to confirm:
+When `make dev` returns, every service is running, and the services
+with healthchecks are healthy. Hit a few readiness / health endpoints
+to confirm:
 
 ```sh
-curl http://localhost:3000/healthz   # auth-gateway
+curl http://localhost:3000/readyz    # auth-gateway (DB-backed readiness)
 curl http://localhost:3001/health    # box-office
-curl http://localhost:3003/health    # identity-core
+curl http://localhost:3003/readyz    # identity-core
 ```
 
 Tail logs with:
@@ -68,6 +69,11 @@ make test-e2e          # cross-service e2e suite, slower
 make test-all          # all of the above
 ```
 
+On the first `make test-*` run, the root Makefile creates a local
+virtualenv at `services/scanner-ingest/.venv` and installs the Python
+dev dependencies needed by `scanner-ingest`. No global `pytest`
+install is required.
+
 The e2e suite lives at `tests/e2e/` and uses real HTTP and gRPC. No
 mocks. If a service isn't ready, those tests fail loudly rather than
 skipping.
@@ -92,7 +98,7 @@ make psql DB=identity_core    # logs in as nucleus_owner
 Or, from outside the compose network:
 
 ```sh
-psql -h localhost -p 5432 -U nucleus_owner -d identity_core
+psql -h localhost -p 55432 -U nucleus_owner -d identity_core
 # password: nucleus_owner_dev
 ```
 

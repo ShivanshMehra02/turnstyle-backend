@@ -1,3 +1,10 @@
+// HTTP idempotency keys are caller-supplied, opaque strings scoped by
+// (tenant_id, scope). The platform's gRPC idempotency keys follow the
+// canonical {op}:{entity_id}:{attempt_n} format (see IDEMPOTENCY.md).
+// HTTP and gRPC use different tables and different semantics:
+//   - HTTP: request-hash comparison, 409 on body mismatch
+//   - gRPC: orchestrator-managed attempt counter, replay returns stored response
+//
 // Hono middleware that wraps a mutating handler in an idempotency
 // transaction. The handler must return a JSON-serializable result; this
 // middleware persists the (status, body) so that a replay (same tenant,

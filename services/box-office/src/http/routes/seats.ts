@@ -18,7 +18,7 @@ export interface SeatRoutesDeps {
   fulfillment: FulfillmentClientWrapper;
 }
 
-const querySchema = z.object({
+export const seatsQuerySchema = z.object({
   status: z.enum(["available", "held", "issued", "all"]).default("available"),
   limit: z.coerce.number().int().positive().max(500).default(50),
   tierId: z.string().optional(),
@@ -33,7 +33,7 @@ export function seatsRoutes(deps: SeatRoutesDeps) {
       (c.get("actorId" as never) as string | undefined) ?? "system:box-office";
     const eventId = c.req.param("id");
 
-    const parsed = querySchema.safeParse({
+    const parsed = seatsQuerySchema.safeParse({
       status: c.req.query("status"),
       limit: c.req.query("limit"),
       tierId: c.req.query("tier_id"),
@@ -76,7 +76,7 @@ export function seatsRoutes(deps: SeatRoutesDeps) {
         tier_id: s.tier_id,
         status: "available" as const,
       }));
-      return c.json({ seats });
+      return c.json({ data: seats });
     } catch (err) {
       const e = err as Error & { code?: number };
       return c.json(

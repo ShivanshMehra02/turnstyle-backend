@@ -7,10 +7,14 @@
 // the #1 way HMAC verification silently never matches.
 import express from 'express';
 import type { Request } from 'express';
+import cors from 'cors';
+import { apiReference } from '@scalar/express-api-reference';
 import { errorHandler, notFoundHandler } from './middlewares/errors';
 import { rateLimit } from './middlewares/rate-limit';
 import internalRoutes from './routes/internal';
 import publicRoutes from './routes/public';
+import { buildOpenApiSpec } from './openapi/spec';
+import env from './config/env';
 
 interface RawBodyRequest extends Request {
   rawBody?: Buffer;
@@ -26,6 +30,22 @@ export function buildApp() {
         (req as RawBodyRequest).rawBody = Buffer.from(buf);
       },
     }),
+  );
+
+  app.use(cors({
+    origin: env.CORS_ORIGIN.split(','),
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'X-Tenant-Id', 'X-Request-Id', 'Idempotency-Key', 'Accept'],
+    exposedHeaders: ['X-Request-Id'],
+    credentials: true,
+    maxAge: 86400,
+  }));
+
+  // OpenAPI docs — unauthenticated, before rate-limit middleware.
+  app.get('/openapi.json', (_req, res) => res.json(buildOpenApiSpec()));
+  app.use(
+    '/docs',
+    apiReference({ spec: { url: '/openapi.json' }, pageTitle: 'Auth Gateway API Reference' }),
   );
 
   // Defence-in-depth in front of the credential-guessing endpoints.

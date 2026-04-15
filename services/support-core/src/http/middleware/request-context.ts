@@ -2,6 +2,15 @@
 // the x-tenant-id header + correlation id. Stores tenantId / actorUserId /
 // correlationId on c.var so route handlers can pass straight into
 // withRequestContext.
+//
+// ── JWT contract ──
+// Staff JWT: sub = user_id. Tenant from X-Tenant-Id header.
+//   cognito:groups carries memberships but we don't parse them here;
+//   RLS handles the access check.
+// Buyer JWT: sub = auth_id. Tenant from X-Tenant-Id header.
+//   support-core doesn't expose buyer-facing routes, but the
+//   middleware tolerates buyer tokens for forward compatibility.
+// Service-to-service: principal.kind = "service". No user actor.
 import type { MiddlewareHandler } from "hono";
 import { randomUUID } from "node:crypto";
 import { PermissionError, ValidationError } from "../../lib/errors";
@@ -19,9 +28,10 @@ export const requestContextMiddleware: MiddlewareHandler = async (c, next) => {
 
   if (principal.kind === "user") {
     c.set("actorUserId", principal.user.sub);
-    // We could enforce that the user is actually a member of the tenant
-    // here by hitting auth.user_tenant_ids() — leaving as a TODO; the RLS
-    // policies will block access at the DB layer if not.
+    // Tenant membership enforcement is handled by RLS, not middleware.
+    // Even if a caller sends X-Tenant-Id for a tenant they don't belong
+    // to, the RLS policies on the DB will return zero rows. This is
+    // intentional: defense in depth with the DB as the authority.
   } else {
     c.set("actorUserId", null);
   }

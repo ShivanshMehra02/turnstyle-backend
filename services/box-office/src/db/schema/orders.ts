@@ -71,6 +71,10 @@ export const orders = pgTable(
     webhookProcessedSeq: bigint("webhook_processed_seq", { mode: "number" })
       .notNull()
       .default(0),
+    // Set by the email worker after it builds and "sends" the ticket
+    // confirmation email. Guard-read: the worker skips orders that
+    // already have this timestamp set.
+    emailSentAt: timestamp("email_sent_at", { withTimezone: true }),
     version: bigint("version", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

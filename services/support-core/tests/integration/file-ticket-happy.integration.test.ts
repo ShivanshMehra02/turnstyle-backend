@@ -52,4 +52,32 @@ describe("FileTicket idempotency", () => {
     const n = (rows as unknown as Array<{ n: number }>)[0]?.n ?? 0;
     expect(n).toBe(1);
   });
+
+  test("same key + different body throws request-hash mismatch", async () => {
+    // Use a fresh correlation_id so we get a new idempotency key.
+    const ctx = userCtx({ tenantId, userId });
+    const reqCtx = {
+      tenantId,
+      actorId: `user:${userId}`,
+      correlationId: ctx.correlationId,
+      idempotencyKey: ctx.idempotencyKey,
+    };
+    const base = {
+      ctx: reqCtx,
+      category: "MANUAL_REVIEW" as const,
+      priority: "NORMAL" as const,
+      subject: "hash test original",
+      description: "",
+      subjectRef: "",
+    };
+
+    const first = await fileTicket(base, ctx);
+    expect(first.wasAlreadyFiled).toBe(false);
+
+    // Same ctx (same correlation_id → same idem key) but different body.
+    const altered = { ...base, subject: "hash test CHANGED" };
+    expect(fileTicket(altered, ctx)).rejects.toThrow(
+      /reused with different request body/,
+    );
+  });
 });

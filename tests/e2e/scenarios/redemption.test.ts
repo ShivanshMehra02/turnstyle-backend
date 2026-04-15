@@ -19,14 +19,15 @@ describe('redemption', () => {
   let staffBearer: string;
   let ticketQr: string;
   let ticketId: string;
+  const buyerEmail = `redeem-${Date.now()}@example.test`;
 
   beforeAll(async () => {
-    await signUpBuyerViaIdentity('redeem@example.test', 'pw-correcthorse');
-    buyerBearer = await signIn('buyer', 'redeem@example.test', 'pw-correcthorse');
+    await signUpBuyerViaIdentity(buyerEmail, 'pw-correcthorse');
+    buyerBearer = await signIn('buyer', buyerEmail, 'pw-correcthorse');
     staffBearer = await signIn('staff', 'alice@acme.test', 'staff-pw');
 
     // Order + complete payment.
-    const seats = await httpOk<{ seats: { id: string }[] }>(
+    const seats = await httpOk<{ data: { id: string }[] }>(
       `${endpoints.boxOffice.http}/v1/events/${eventId}/seats?status=available&limit=1`,
       { bearer: buyerBearer, headers: { 'x-tenant-id': tenantId } },
     );
@@ -35,8 +36,8 @@ describe('redemption', () => {
       {
         method: 'POST',
         bearer: buyerBearer,
-        body: { tenantId, eventId, seatIds: [seats.seats[0]!.id] },
-        headers: { 'idempotency-key': `e2e:redeem:${seats.seats[0]!.id}:1`, 'x-tenant-id': tenantId },
+        body: { tenantId, eventId, seatIds: [seats.data[0]!.id] },
+        headers: { 'idempotency-key': `e2e:redeem:${seats.data[0]!.id}:1`, 'x-tenant-id': tenantId },
       },
     );
     await httpOk(`${order.paymentUrl}/__test__/complete`, {

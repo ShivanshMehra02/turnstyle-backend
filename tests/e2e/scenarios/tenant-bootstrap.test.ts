@@ -40,7 +40,7 @@ describe('tenant bootstrap', () => {
             );
             return rows.length === 1;
           }),
-        { description: `${db}.tenants has the new row` },
+        { description: `${db}.tenants has the new row`, timeoutMs: 60_000 },
       );
     }
 

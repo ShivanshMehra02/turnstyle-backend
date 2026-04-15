@@ -105,6 +105,11 @@ async def scan(
     ) as s:
         device = await queries.ensure_device_for_gate(s, tenant_id=tenant_uuid, gate=body.gate)
         device_uuid = device.id
+        # Scan idempotency: keyed by (device_id, qr_hash). This is NOT the
+        # gRPC orchestrator format ({op}:{entity_id}:{attempt_n}) — it's an
+        # HTTP-layer dedupe that prevents the same QR from being scanned twice
+        # on the same device. The pushback worker uses the gRPC format when
+        # forwarding to fulfillment-core.
         idem_key = f"scan:{device_uuid}:{scan_hash}"
 
         cached = await queries.get_idempotent_response(s, tenant_uuid, idem_key)

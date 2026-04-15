@@ -13,7 +13,7 @@ import { withRequestContext } from "../../db";
 import * as Tickets from "../../db/queries/tickets";
 import * as Comments from "../../db/queries/comments";
 import * as Events from "../../db/queries/events";
-import { withIdempotency } from "../../lib/idempotency";
+import { withIdempotency, computeRequestHash } from "../../lib/idempotency";
 import { recordEvent, type ActorRef } from "../../lib/audit/events";
 import { slaDueDates, type Category, type Priority } from "../../lib/sla";
 import { NotFoundError, ValidationError, VersionMismatchError } from "../../lib/errors";
@@ -23,7 +23,7 @@ import { buildSubjectRef, parseSubjectRef } from "../../grpc/utils/mappers";
 
 export const ticketRoutes = new Hono();
 
-const fileBody = z.object({
+export const fileBody = z.object({
   category: z.enum([
     "buyer_inquiry",
     "dispute",
@@ -37,7 +37,7 @@ const fileBody = z.object({
   priority: z.enum(["low", "normal", "high", "urgent"]).default("normal"),
   subject: z.string().min(1),
   description: z.string().optional().default(""),
-  subject_ref: z.string().optional().default(""),
+  subject_ref: z.string().nullable().optional().default(""),
   // Optional in REST: if absent we generate one from correlation_id. The gRPC
   // surface requires it because internal callers always have it.
   idempotency_key: z.string().min(1).optional(),
@@ -61,12 +61,20 @@ ticketRoutes.post("/v1/tickets", async (c) => {
   }
   const body = parsed.data;
   const idemKey = `file_ticket:${tenantId}:${body.idempotency_key ?? correlationId}`;
+  const reqHash = computeRequestHash({
+    category: body.category,
+    priority: body.priority,
+    subject: body.subject,
+    description: body.description,
+    subject_ref: body.subject_ref,
+  });
 
   const result = await withRequestContext({ tenantId, actorUserId }, async (tx) => {
     return withIdempotency<{ ticket: Tickets.TicketRow }>(
       tx,
       idemKey,
       "file_ticket",
+      reqHash,
       async () => {
         const now = new Date();
         const sla = slaDueDates(body.category as Category, body.priority as Priority, now);
@@ -133,7 +141,7 @@ ticketRoutes.get("/v1/tickets/:public_id", async (c) => {
   return c.json({ ticket });
 });
 
-const statusBody = z.object({
+export const statusBody = z.object({
   new_status: z.enum(["open", "in_progress", "waiting_user", "resolved", "closed"]),
   expected_version: z.number().int().nonnegative(),
 });
@@ -174,7 +182,7 @@ ticketRoutes.post("/v1/tickets/:public_id/status", async (c) => {
   return c.json({ ticket: updated });
 });
 
-const assignBody = z.object({
+export const assignBody = z.object({
   assignee_user_id: z.string().nullable(),
   expected_version: z.number().int().nonnegative(),
 });
@@ -212,7 +220,7 @@ ticketRoutes.post("/v1/tickets/:public_id/assign", async (c) => {
   return c.json({ ticket: updated });
 });
 
-const commentBody = z.object({
+export const commentBody = z.object({
   body: z.string().min(1),
   internal_only: z.boolean().optional().default(false),
 });
@@ -255,17 +263,38 @@ ticketRoutes.get("/v1/tickets", async (c) => {
   const tenantId = requireTenant(c);
   const actorUserId = c.get("actorUserId");
   const url = new URL(c.req.url);
+
+  // Accept both the frontend's array-style params (status_in[], category_in[])
+  // and the original backend params (status, category) as aliases.
+  const statusIn =
+    url.searchParams.getAll("status_in").length > 0
+      ? url.searchParams.getAll("status_in")
+      : url.searchParams.getAll("status");
+  const categoryIn =
+    url.searchParams.getAll("category_in").length > 0
+      ? url.searchParams.getAll("category_in")
+      : url.searchParams.getAll("category");
+
   const filters = {
-    statusIn: url.searchParams.getAll("status"),
-    categoryIn: url.searchParams.getAll("category"),
+    statusIn,
+    categoryIn,
     assigneeUserId: url.searchParams.get("assignee_user_id"),
   };
-  const limit = Number(url.searchParams.get("page_size") ?? "50");
-  const cursor = url.searchParams.get("page_token");
+
+  // Accept both frontend's limit/cursor and original page_size/page_token.
+  const limit = Number(
+    url.searchParams.get("limit") ?? url.searchParams.get("page_size") ?? "50",
+  );
+  const cursor =
+    url.searchParams.get("cursor") ?? url.searchParams.get("page_token");
+
   const result = await withRequestContext({ tenantId, actorUserId }, (tx) =>
     Tickets.listTickets(tx, tenantId, filters, { limit, cursor }),
   );
-  return c.json({ tickets: result.rows, next_page_token: result.nextCursor ?? "" });
+  return c.json({
+    data: result.rows,
+    pagination: { next_cursor: result.nextCursor ?? null },
+  });
 });
 
 ticketRoutes.get("/v1/tickets/:public_id/events", async (c) => {
@@ -277,5 +306,5 @@ ticketRoutes.get("/v1/tickets/:public_id/events", async (c) => {
     if (!ticket) throw new NotFoundError("ticket not found");
     return Events.listEvents(tx, tenantId, ticket.id);
   });
-  return c.json({ events });
+  return c.json({ data: events });
 });

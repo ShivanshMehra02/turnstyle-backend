@@ -16,6 +16,7 @@ import type {
   BuyerSyncJob,
 } from '@/workers/queue';
 import { randomUUID } from 'node:crypto';
+import * as supportClient from '@/grpc/clients/support.client';
 
 export interface SupportTicketFiler {
   fileTenantProvisioningFailure(args: {
@@ -27,13 +28,24 @@ export interface SupportTicketFiler {
   }): Promise<{ ticket_id: string }>;
 }
 
-// Default ticket filer is a stub: logs loudly and returns a fake id. Real
-// support-core integration is the next agent's job — see the gap in the
-// changelog.
+// Files a real TENANT_PROVISIONING_FAILURE ticket in support-core via gRPC.
 const defaultTicketFiler: SupportTicketFiler = {
   async fileTenantProvisioningFailure(args) {
-    logger.error(args, 'TENANT_PROVISIONING_FAILURE — manual intervention required');
-    return { ticket_id: randomUUID() };
+    const correlationId = randomUUID();
+    const idemKey = `file_ticket:tenant_prov_fail:${args.tenant_id}:${args.target_service ?? 'unknown'}`;
+    const result = await supportClient.fileTicket({
+      tenant_id: args.tenant_id,
+      correlation_id: correlationId,
+      idempotency_key: idemKey,
+      subject: `Tenant provisioning failed at ${args.target_service ?? 'unknown'}`,
+      description: args.error,
+      subject_ref: `tenant:${args.tenant_id}`,
+    });
+    logger.warn(
+      { ticket_id: result.ticket_id, tenant_id: args.tenant_id, target_service: args.target_service },
+      'TENANT_PROVISIONING_FAILURE ticket filed in support-core',
+    );
+    return result;
   },
 };
 

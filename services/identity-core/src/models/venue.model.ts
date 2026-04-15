@@ -1,8 +1,10 @@
-// Venues are platform-owned (shared across tenants). Sections belong to
-// venues and are immutable physical layouts. Tenants get read access via
-// the SyncTenant push chain, which copies these into their own projection.
+// Venues support two ownership types:
+//   - Platform (tenant_id = NULL): visible to all organizers, managed by admins
+//   - Organizer (tenant_id = <uuid>): private to that tenant
 //
-// No tenant_id here — these tables are global catalog.
+// Sections belong to venues, seats belong to sections. Both inherit
+// visibility transitively through the venue's tenant scope.
+
 import {
   BelongsTo,
   Column,
@@ -24,6 +26,10 @@ class Venue extends Model {
   @Column({ type: DataType.UUID, allowNull: false })
   id!: string;
 
+  @Index
+  @Column({ type: DataType.UUID, allowNull: true })
+  tenant_id!: string | null;
+
   @Unique
   @Index
   @Column({ type: DataType.STRING(128), allowNull: false })
@@ -41,6 +47,13 @@ class Venue extends Model {
 
   @Column({ type: DataType.STRING(64), allowNull: false })
   timezone!: string;
+
+  @Column({ type: DataType.JSONB, allowNull: false, defaultValue: {} })
+  layout!: Record<string, unknown>;
+
+  @Default(1)
+  @Column({ type: DataType.INTEGER, allowNull: false })
+  version!: number;
 
   @HasMany(() => Section)
   sections?: Section[];
@@ -74,11 +87,48 @@ class Section extends Model {
   @Column({ type: DataType.STRING(16), allowNull: false })
   kind!: SectionKind;
 
-  // Only meaningful for GA sections. Reserved sections enumerate seats
-  // in fulfillment-core's `seats` table instead.
+  // Only meaningful for GA sections. Reserved sections enumerate seats.
   @Column({ type: DataType.INTEGER, allowNull: true })
   capacity?: number;
+
+  @Column({ type: DataType.JSONB, allowNull: false, defaultValue: {} })
+  layout!: Record<string, unknown>;
+
+  @Default(1)
+  @Column({ type: DataType.INTEGER, allowNull: false })
+  version!: number;
+
+  @HasMany(() => Seat)
+  seats?: Seat[];
 }
 
-export { Venue, Section };
+@Table({ tableName: 'seats', timestamps: true, underscored: true })
+class Seat extends Model {
+  @PrimaryKey
+  @Default(DataType.UUIDV4)
+  @Column({ type: DataType.UUID, allowNull: false })
+  id!: string;
+
+  @ForeignKey(() => Section)
+  @Index
+  @Column({ type: DataType.UUID, allowNull: false })
+  section_id!: string;
+
+  @BelongsTo(() => Section)
+  section?: Section;
+
+  @Column({ type: DataType.STRING(16), allowNull: false })
+  label!: string;
+
+  @Column({ type: DataType.STRING(8), allowNull: false })
+  row!: string;
+
+  @Column({ type: DataType.INTEGER, allowNull: false })
+  number!: number;
+
+  @Column({ type: DataType.JSONB, allowNull: true })
+  position!: { x: number; y: number } | null;
+}
+
+export { Venue, Section, Seat };
 export default Venue;

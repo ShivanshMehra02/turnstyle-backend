@@ -2,10 +2,38 @@ import { Op, Transaction } from 'sequelize';
 import { TenantSyncJob } from '@/models';
 import type { SyncStatus } from '@/models/tenant-sync-job.model';
 
+// The tenant provisioning chain is SEQUENTIAL and the order is LOCKED.
+//
+// Why sequential (not fan-out): if step N fails, every step < N has
+// succeeded and every step > N hasn't been attempted. There is no
+// "two downstreams diverged" state to debug.
+//
+// Why support-core is first: it is the dead-letter destination for
+// every other downstream's failures. If box-office.SyncTenant fails and
+// we need to file a TENANT_PROVISIONING_FAILURE ticket, support-core
+// must already know about the tenant — otherwise ticket filing itself
+// fails. Putting support-core first makes it the foundation.
+//
+// This ordering is intentionally NOT in the committed architecture docs
+// (candidates should discover and reason about it in round 1). It IS
+// documented in docs/architecture/STATE_SYNC.md for staff reference.
+//
+// Do not reorder without updating:
+//   - tenant-provisioning.worker.ts (this is where the loop runs)
+//   - docs/architecture/STATE_SYNC.md
+//   - tests/e2e/scenarios/tenant-bootstrap.test.ts
 export const SYNC_CHAIN: ReadonlyArray<string> = [
   'support-core',
   'box-office',
   'fulfillment-core',
+  'scanner-ingest',
+];
+
+// fulfillment-core does not implement SyncVenue/SyncSection — it holds no
+// venue projections and sources venue data from box-office at query time.
+export const VENUE_SYNC_CHAIN: ReadonlyArray<string> = [
+  'support-core',
+  'box-office',
   'scanner-ingest',
 ];
 

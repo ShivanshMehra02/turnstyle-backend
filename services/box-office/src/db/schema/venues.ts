@@ -4,6 +4,7 @@
 import { sql } from "drizzle-orm";
 import {
   index,
+  integer,
   pgPolicy,
   pgTable,
   text,
@@ -22,6 +23,9 @@ export const venues = pgTable(
     city: text("city").notNull(),
     country: text("country").notNull(),
     timezone: text("timezone").notNull(),
+    tenantId: uuid("tenant_id"),
+    ownerType: text("owner_type").notNull().default("platform"),
+    version: integer("version").notNull().default(1),
     syncedAt: timestamp("synced_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -62,6 +66,7 @@ export const sections = pgTable(
     name: text("name").notNull(),
     kind: text("kind").notNull(), // 'reserved' | 'ga'
     capacity: text("capacity").notNull(), // numeric stored as text — only used for GA caps
+    version: integer("version").notNull().default(1),
     syncedAt: timestamp("synced_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

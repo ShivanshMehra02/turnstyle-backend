@@ -16,8 +16,19 @@
 // upstream caller — identity-core — knows correlation_id at the moment it
 // decides to file a ticket but doesn't have an order_id. Same table, same
 // machinery; just a different key string.
+import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { Tx } from "../db";
+
+/**
+ * Compute a stable SHA-256 hex digest of a request body for idempotency
+ * request-hash comparison. Accepts any JSON-serializable value.
+ */
+export function computeRequestHash(body: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(body))
+    .digest("hex");
+}
 
 /**
  * Shape of a parsed idempotency key. The generic form is
@@ -91,12 +102,16 @@ export async function withIdempotency<T>(
   tx: Tx,
   key: string,
   op: string,
+  requestHash: string,
   fn: () => Promise<T>,
 ): Promise<IdempotencyResult<T>> {
   const existing = (await tx.execute(
-    sql`SELECT response_json FROM idempotency_keys WHERE key = ${key} AND op = ${op} LIMIT 1`,
-  )) as unknown as Array<{ response_json: unknown }>;
+    sql`SELECT response_json, request_hash FROM idempotency_keys WHERE key = ${key} AND op = ${op} LIMIT 1`,
+  )) as unknown as Array<{ response_json: unknown; request_hash: string | null }>;
   if (existing[0]) {
+    if (existing[0].request_hash && existing[0].request_hash !== requestHash) {
+      throw new Error(`idempotency key ${key} reused with different request body`);
+    }
     return { response: existing[0].response_json as T, wasAlready: true };
   }
 
@@ -107,8 +122,8 @@ export async function withIdempotency<T>(
   // would let a later replay return a phantom response for work that never
   // landed.
   await tx.execute(
-    sql`INSERT INTO idempotency_keys (key, op, response_json)
-        VALUES (${key}, ${op}, ${JSON.stringify(response)}::jsonb)
+    sql`INSERT INTO idempotency_keys (key, op, request_hash, response_json)
+        VALUES (${key}, ${op}, ${requestHash}, ${JSON.stringify(response)}::jsonb)
         ON CONFLICT (key) DO NOTHING`,
   );
 

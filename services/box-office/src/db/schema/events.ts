@@ -44,6 +44,7 @@ export const events = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    version: integer("version").notNull().default(1),
   },
   (t) => [
     uniqueIndex("events_tenant_slug_idx").on(t.tenantId, t.slug),
@@ -74,6 +75,7 @@ export const eventTiers = pgTable(
     // Display ordering on the catalog page.
     sortOrder: integer("sort_order").notNull().default(0),
     isActive: boolean("is_active").notNull().default(true),
+    version: integer("version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

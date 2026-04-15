@@ -24,6 +24,7 @@
     "@grpc/grpc-js": "^1.14.0",
     "@grpc/proto-loader": "^0.7.15",
     "@grpc/reflection": "^1.0.4",
+    "@scalar/hono-api-reference": "^0.10.7",
     "aws-jwt-verify": "^4.0.1",
     "bullmq": "^5.7.0",
     "drizzle-orm": "^0.45.1",
@@ -32,11 +33,13 @@
     "grpc-tools": "^1.13.0",
     "hono": "^4.4.0",
     "ioredis": "^5.4.0",
+    "jose": "^6.2.2",
     "pino": "^9.0.0",
     "pino-pretty": "^11.0.0",
     "postgres": "^3.4.4",
     "protobufjs": "^7.5.4",
-    "zod": "^3.23.0"
+    "zod": "^3.23.0",
+    "zod-to-json-schema": "^3.25.2"
   },
   "devDependencies": {
     "@types/bun": "latest",

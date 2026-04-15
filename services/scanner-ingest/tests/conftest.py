@@ -230,7 +230,8 @@ def mint_staff_jwt(jwks_keypair: _JwksKeypair) -> Callable[..., str]:
     ) -> str:
         now = int(time.time()) + iat_offset_s
         if groups is None:
-            groups = [f"tenant:{tenant_id or TENANT_A}"]
+            _tid = tenant_id or str(TENANT_A)
+            groups = [f"tenant:{_tid}", f"tenant:{_tid}:admin"]
         claims: dict[str, Any] = {
             "sub": user_id or str(USER_A),
             "iss": issuer or settings.jwt_issuer,

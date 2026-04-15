@@ -44,6 +44,7 @@ const schema = z.object({
   // (sub-second) is never picked up by recovery; tests can override to 0.
   CRASH_RECOVERY_INTERVAL_MS: z.coerce.number().default(30_000),
   CRASH_RECOVERY_GRACE_SECONDS: z.coerce.number().default(60),
+  CORS_ORIGIN: z.string().default("http://localhost:5173"),
 });
 
 const env = schema.parse(process.env);

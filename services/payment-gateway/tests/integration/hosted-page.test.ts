@@ -4,8 +4,10 @@ import { eq } from "drizzle-orm";
 import { app, authHeaders } from "../helpers/app";
 import { withSystem, closeDb } from "@/db";
 import { paymentIntents } from "@/db/schema/payment_intents";
+import { closeQueues } from "@/workers/queue";
 
 afterAll(async () => {
+  await closeQueues();
   await closeDb();
 });
 

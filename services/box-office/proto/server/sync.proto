@@ -31,6 +31,8 @@ service TenantSyncService {
   // pushes tickets our way. No ticket projection is stored locally —
   // box-office reads tickets on-demand via fulfillment-core RPCs.
   rpc SyncTicket(SyncTicketRequest) returns (SyncTicketResponse);
+  rpc SyncVenue(SyncVenueRequest) returns (SyncVenueResponse);
+  rpc SyncSection(SyncSectionRequest) returns (SyncSectionResponse);
 }
 
 // Projection shapes are intentionally flatter than the identity-core
@@ -132,3 +134,38 @@ message SyncTicketRequest {
   TicketProjection ticket = 2;
 }
 message SyncTicketResponse { SyncAck ack = 1; }
+
+message VenueProjection {
+  string venue_id = 1;
+  string name = 2;
+  string slug = 3;
+  string city = 4;
+  string country = 5;
+  string timezone = 6;
+  string tenant_id = 7;
+  string owner_type = 8;
+  int64 version = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message SectionProjection {
+  string section_id = 1;
+  string venue_id = 2;
+  string name = 3;
+  string kind = 4;
+  int64 capacity = 5;
+  int64 version = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message SyncVenueRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  VenueProjection venue = 2;
+}
+message SyncVenueResponse { SyncAck ack = 1; }
+
+message SyncSectionRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  SectionProjection section = 2;
+}
+message SyncSectionResponse { SyncAck ack = 1; }

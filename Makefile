@@ -8,7 +8,7 @@
 #   make db-smoke         # RLS bypass check across all platform DBs
 #   make seed             # deterministic dev fixtures
 #   make dev              # full stack
-#   make wait-healthy     # block until every container is Up + healthy
+#   make wait-healthy     # block until every container is running / healthy
 #   make test-unit        # per-service unit tests
 #   make test-integration # per-service integration suites against live DB
 #   make test-e2e         # cross-service e2e suite under tests/e2e/
@@ -24,6 +24,11 @@
 
 SHELL := /bin/bash
 COMPOSE := docker compose
+SCANNER_INGEST_DIR := services/scanner-ingest
+SCANNER_INGEST_VENV := $(SCANNER_INGEST_DIR)/.venv
+SCANNER_INGEST_PYTHON := $(SCANNER_INGEST_VENV)/bin/python
+SCANNER_INGEST_PYTHON_ABS := $(abspath $(SCANNER_INGEST_PYTHON))
+SCANNER_INGEST_STAMP := $(SCANNER_INGEST_VENV)/.deps-installed
 
 SERVICES_TS_NODE := auth-gateway identity-core fulfillment-core
 SERVICES_TS_BUN  := box-office support-core payment-gateway
@@ -136,28 +141,41 @@ db-smoke: up ## RLS bypass smoke check across every platform DB
 
 # ----- dev stack -----
 .PHONY: dev
-dev: env ## Bring up the full stack
+dev: env db-migrate-all ## Full spin-up: build, migrate, start, wait, seed
 	$(COMPOSE) up -d
 	@echo 'Stack is up. Tail logs with: $(COMPOSE) logs -f'
+	@$(MAKE) wait-healthy
+	@$(MAKE) seed
 
 .PHONY: wait-healthy
-wait-healthy: ## Block until every service container is Up (polls docker compose ps)
-	@echo 'Waiting for every service to be Up (poll loop, 120s timeout)...'
+wait-healthy: ## Block until every service is running / healthy where checks exist
+	@echo 'Waiting for every service to be running (and healthy where checks exist)...'
 	@set -e; \
 	for i in $$(seq 1 60); do \
-	  restarting=$$($(COMPOSE) ps --format '{{.Name}} {{.State}}' | awk '$$2 != "running" { print $$1 }' | wc -l); \
-	  if [ "$$restarting" -eq 0 ]; then \
-	    echo 'All services Up.'; \
+	  status_lines="$$($(COMPOSE) ps --format '{{.Name}}|{{.State}}|{{.Health}}')"; \
+	  pending="$$( \
+	    printf '%s\n' "$$status_lines" | \
+	    awk -F'|' '$$2 != "running" || ($$3 != "" && $$3 != "healthy") { print $$1 " (" $$2 ($$3 != "" ? ", " $$3 : "") ")" }' \
+	  )"; \
+	  if [ -z "$$pending" ]; then \
+	    echo 'All services running / healthy.'; \
 	    $(COMPOSE) ps; \
 	    exit 0; \
 	  fi; \
-	  echo "waiting ($$restarting not yet running, attempt $$i/60)..."; \
+	  count=$$(printf '%s\n' "$$pending" | sed '/^$$/d' | wc -l | tr -d ' '); \
+	  echo "waiting ($$count still pending, attempt $$i/60)..."; \
 	  sleep 2; \
 	done; \
-	echo 'Timed out waiting for services' >&2; \
+	echo 'Timed out waiting for services to become running / healthy:' >&2; \
+	printf '%s\n' "$$pending" >&2; \
 	$(COMPOSE) ps; \
 	$(COMPOSE) logs --tail=30; \
 	exit 1
+
+.PHONY: refresh-apps
+refresh-apps: ## Recreate app containers so runtime caches match the current DB state
+	$(COMPOSE) up -d --force-recreate $(SERVICES_ALL)
+	@$(MAKE) wait-healthy
 
 .PHONY: down
 down: ## Stop the stack (preserve volumes)
@@ -178,6 +196,19 @@ seed: env ## Run deterministic dev seed
 	@cd scripts && bun install --silent
 	@cd scripts && bun seed-dev.ts
 
+# ----- local Python tooling -----
+$(SCANNER_INGEST_STAMP): $(SCANNER_INGEST_DIR)/pyproject.toml
+	@if [ ! -x "$(SCANNER_INGEST_PYTHON_ABS)" ]; then \
+	  echo 'Creating scanner-ingest virtualenv...'; \
+	  python3 -m venv "$(SCANNER_INGEST_VENV)"; \
+	fi
+	@"$(SCANNER_INGEST_PYTHON_ABS)" -m pip install --disable-pip-version-check --quiet --upgrade pip
+	@cd "$(SCANNER_INGEST_DIR)" && "$(SCANNER_INGEST_PYTHON_ABS)" -m pip install --disable-pip-version-check --quiet --editable '.[dev]'
+	@touch "$(SCANNER_INGEST_STAMP)"
+
+.PHONY: scanner-ingest-test-env
+scanner-ingest-test-env: $(SCANNER_INGEST_STAMP) ## Ensure scanner-ingest host test venv exists
+
 # ----- tests -----
 .PHONY: test-unit
 test-unit: ## Run unit tests in every service (in parallel where safe)
@@ -186,26 +217,32 @@ test-unit: ## Run unit tests in every service (in parallel where safe)
 	# running only tests/unit.
 	@set -e; for svc in $(SERVICES_TS_NODE); do \
 	  echo "--- unit: $$svc ---"; \
-	  ( cd services/$$svc && npm test -- --testPathIgnorePatterns=integration ) || exit 1; \
+	  ( cd services/$$svc && npm test -- --runInBand --testPathIgnorePatterns=integration ) || exit 1; \
 	done
 	@set -e; for svc in $(SERVICES_TS_BUN); do \
 	  echo "--- unit: $$svc ---"; \
 	  ( cd services/$$svc && bun test tests/unit ) || exit 1; \
 	done
+	@$(MAKE) scanner-ingest-test-env
 	@echo "--- unit: scanner-ingest ---"
-	@cd services/scanner-ingest && python -m pytest tests/unit -q
+	@cd "$(SCANNER_INGEST_DIR)" && "$(SCANNER_INGEST_PYTHON_ABS)" -m pytest tests/unit -q
 
 .PHONY: test-integration
 test-integration: up db-migrate-all ## Run per-service integration suites against the live stack
 	# Integration tests run on the HOST, not inside docker, so they
-	# connect to postgres through the published host port (55432, set
-	# in .env as POSTGRES_HOST_PORT). Both service flavours need env
-	# plumbed in — Sequelize services read DB_HOST/DB_PORT/DB_NAME,
-	# Drizzle services read DATABASE_URL. Each also needs the three
-	# nucleus_* passwords so the three-pool clients can authenticate.
+	# connect through the published host ports from .env. Both service
+	# flavours need env plumbed in — Sequelize services read
+	# DB_HOST/DB_PORT/DB_NAME, Drizzle services read DATABASE_URL, and
+	# payment-gateway's worker-backed paths also need REDIS_URL. Each
+	# service also needs the three nucleus_* passwords so the three-pool
+	# clients can authenticate.
 	@set -e; \
 	PG_HOST=localhost; \
-	PG_PORT=55432; \
+	PG_PORT=$$(awk -F= '/^POSTGRES_HOST_PORT=/{print $$2}' .env 2>/dev/null | tail -n1); \
+	if [ -n "$$PG_PORT" ]; then :; else PG_PORT=55432; fi; \
+	REDIS_PORT=$$(awk -F= '/^REDIS_HOST_PORT=/{print $$2}' .env 2>/dev/null | tail -n1); \
+	if [ -n "$$REDIS_PORT" ]; then :; else REDIS_PORT=6379; fi; \
+	REDIS_URL=redis://localhost:$$REDIS_PORT; \
 	PG_OWNER_PW=nucleus_owner_dev; \
 	PG_SERVICES_PW=nucleus_services_dev; \
 	PG_AUTH_PW=authenticated_dev; \
@@ -221,23 +258,38 @@ test-integration: up db-migrate-all ## Run per-service integration suites agains
 	    AUTHENTICATED_PASSWORD=$$PG_AUTH_PW \
 	    AUTH_DATABASE_URL=postgresql://auth_gateway_owner:auth_gateway_owner_dev@$$PG_HOST:$$PG_PORT/auth_gateway \
 	    RUN_INTEGRATION=1 \
-	    npm test -- --testPathPattern=integration ) || exit 1; \
+	    npm test -- --runInBand --testPathPattern=integration ) || exit 1; \
 	done; \
 	for svc in $(SERVICES_TS_BUN); do \
 	  echo "--- integration: $$svc ---"; \
 	  db_name=$$(echo $$svc | tr '-' '_'); \
-	  ( cd services/$$svc && \
-	    DATABASE_URL=postgresql://nucleus_services:$$PG_SERVICES_PW@$$PG_HOST:$$PG_PORT/$$db_name \
-	    NUCLEUS_OWNER_PASSWORD=$$PG_OWNER_PW \
-	    NUCLEUS_SERVICES_PASSWORD=$$PG_SERVICES_PW \
-	    AUTHENTICATED_PASSWORD=$$PG_AUTH_PW \
-	    bun test tests/integration ) || exit 1; \
+	  if [ "$$svc" = "payment-gateway" ]; then \
+	    ( cd services/$$svc && \
+	      for test_file in $$(rg --files tests/integration -g '*.test.ts' | sort); do \
+	        DATABASE_URL=postgresql://nucleus_services:$$PG_SERVICES_PW@$$PG_HOST:$$PG_PORT/$$db_name \
+	        REDIS_URL=$$REDIS_URL \
+	        NUCLEUS_OWNER_PASSWORD=$$PG_OWNER_PW \
+	        NUCLEUS_SERVICES_PASSWORD=$$PG_SERVICES_PW \
+	        AUTHENTICATED_PASSWORD=$$PG_AUTH_PW \
+	        bun test "$$test_file" || exit 1; \
+	      done \
+	    ) || exit 1; \
+	  else \
+	    ( cd services/$$svc && \
+	      DATABASE_URL=postgresql://nucleus_services:$$PG_SERVICES_PW@$$PG_HOST:$$PG_PORT/$$db_name \
+	      REDIS_URL=$$REDIS_URL \
+	      NUCLEUS_OWNER_PASSWORD=$$PG_OWNER_PW \
+	      NUCLEUS_SERVICES_PASSWORD=$$PG_SERVICES_PW \
+	      AUTHENTICATED_PASSWORD=$$PG_AUTH_PW \
+	      bun test tests/integration ) || exit 1; \
+	  fi; \
 	done
+	@$(MAKE) scanner-ingest-test-env
 	@echo "--- integration: scanner-ingest ---"
-	@cd services/scanner-ingest && python -m pytest tests/integration -q
+	@cd "$(SCANNER_INGEST_DIR)" && "$(SCANNER_INGEST_PYTHON_ABS)" -m pytest tests/integration -q
 
 .PHONY: test-e2e
-test-e2e: dev db-migrate-all seed wait-healthy ## Run the cross-service e2e suite
+test-e2e: dev refresh-apps ## Run the cross-service e2e suite
 	cd tests/e2e && npm install --no-audit --no-fund && npm test
 
 .PHONY: test-e2e-cold

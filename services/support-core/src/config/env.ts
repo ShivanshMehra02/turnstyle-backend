@@ -19,10 +19,12 @@ const schema = z.object({
   OWNER_DATABASE_URL: z.string().url().optional(),
   REDIS_URL: z.string().url(),
   AUTH_GATEWAY_JWKS_URL: z.string().url(),
+  AUTH_GATEWAY_ISSUER: z.string().default("https://auth.turnstyle.local"),
   // Shared secret presented by service principals (other backends) on the
   // x-service-token gRPC metadata header. Bypasses JWT verification but is
   // still subject to allow-listing in the auth interceptor.
   SERVICE_SHARED_SECRET: z.string().min(16).default("dev-service-secret-change-me"),
+  CORS_ORIGIN: z.string().default("http://localhost:5173"),
 });
 
 const env = schema.parse(process.env);

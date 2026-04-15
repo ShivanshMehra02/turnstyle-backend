@@ -24,6 +24,8 @@ service TenantSyncService {
   rpc SyncUser(SyncUserRequest) returns (SyncUserResponse);
   rpc SyncMembership(SyncMembershipRequest) returns (SyncMembershipResponse);
   rpc SyncBuyer(SyncBuyerRequest) returns (SyncBuyerResponse);
+  rpc SyncVenue(SyncVenueRequest) returns (SyncVenueResponse);
+  rpc SyncSection(SyncSectionRequest) returns (SyncSectionResponse);
 }
 
 // Projection shapes are intentionally flatter than the identity-core
@@ -103,3 +105,41 @@ message SyncBuyerRequest {
   BuyerProjection buyer = 2;
 }
 message SyncBuyerResponse { SyncAck ack = 1; }
+
+message VenueProjection {
+  string venue_id = 1;
+  string name = 2;
+  string slug = 3;
+  string city = 4;
+  string country = 5;
+  string timezone = 6;
+  // Null string means platform-owned (no tenant).
+  string tenant_id = 7;
+  // "platform" | "organizer"
+  string owner_type = 8;
+  int64 version = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message SectionProjection {
+  string section_id = 1;
+  string venue_id = 2;
+  string name = 3;
+  // "reserved" | "ga"
+  string kind = 4;
+  int64 capacity = 5;
+  int64 version = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message SyncVenueRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  VenueProjection venue = 2;
+}
+message SyncVenueResponse { SyncAck ack = 1; }
+
+message SyncSectionRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  SectionProjection section = 2;
+}
+message SyncSectionResponse { SyncAck ack = 1; }

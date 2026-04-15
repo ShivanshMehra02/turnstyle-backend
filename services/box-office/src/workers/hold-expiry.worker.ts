@@ -16,7 +16,7 @@ import { Worker, Queue, type Job } from "bullmq";
 import type IORedis from "ioredis";
 import { sql } from "drizzle-orm";
 import { QUEUE_NAMES } from "./queues";
-import { withSystem } from "../db";
+import { withSystem, withTenant } from "../db";
 import type { OrderSaga } from "../sagas/orchestrator";
 import { releaseHoldsCompensator } from "../sagas/compensators";
 import type { FulfillmentClientWrapper } from "../grpc/clients/fulfillment";
@@ -43,8 +43,25 @@ export function startHoldExpiryWorker(
           SELECT order_id, tenant_id FROM auth.find_expired_holds(100)
         `)) as unknown as Array<{ order_id: string; tenant_id: string }>;
       });
+      const TERMINAL_STATUSES = ['issued', 'released', 'cancelled', 'refunded', 'refund_failed'];
       for (const row of rows) {
         try {
+          // Guard read: re-check the order's current state before acting.
+          // If the buyer paid between the scan and now, skip the release.
+          const order = await withTenant({ tenantId: row.tenant_id }, async (tx) => {
+            const rows = await tx.execute(sql`
+              SELECT status FROM orders WHERE id = ${row.order_id} FOR UPDATE
+            `);
+            return (rows as any)[0];
+          });
+          if (!order || TERMINAL_STATUSES.includes(order.status)) {
+            logger.info(
+              { orderId: row.order_id, status: order?.status ?? 'missing' },
+              "hold-expiry: order no longer eligible, skipping",
+            );
+            continue;
+          }
+
           await releaseHoldsCompensator(deps, {
             tenantId: row.tenant_id,
             orderId: row.order_id,

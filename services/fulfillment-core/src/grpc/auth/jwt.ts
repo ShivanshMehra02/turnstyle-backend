@@ -1,26 +1,32 @@
-// Lazy JWT verifier wrapping aws-jwt-verify against the auth-gateway
-// JWKS. Disabled in NODE_ENV=test so unit/integration suites don't
-// need a live JWKS endpoint.
+// Lazy JWT verifier using jose. jose supports HTTP JWKS URLs (unlike
+// aws-jwt-verify which requires HTTPS), which is needed in dev where
+// AUTH_GATEWAY_JWKS_URL is http://auth-gateway:3000/...
 
 import env from "../../config/env";
 
-let verifier: { verify: (t: string) => Promise<unknown> } | null = null;
+// jose is ESM-only; defer the import so Jest (which uses CJS) doesn't
+// try to parse it at module-load time. In test mode verifyJwt returns
+// early before hitting the dynamic import, so tests work without a
+// transform for jose.
+let joseModule: typeof import("jose") | null = null;
+let jwks: ReturnType<typeof import("jose").createRemoteJWKSet> | null = null;
 
-async function getVerifier() {
-  if (verifier) return verifier;
-  // Defer require so tests don't hit the network at module load.
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { CognitoJwtVerifier } = require("aws-jwt-verify");
-  verifier = CognitoJwtVerifier.create({
-    jwksUri: env.AUTH_GATEWAY_JWKS_URL,
-    tokenUse: "access",
-    clientId: null,
-  });
-  return verifier!;
+async function getJwks() {
+  if (!joseModule) joseModule = await import("jose");
+  if (!jwks) jwks = joseModule.createRemoteJWKSet(new URL(env.AUTH_GATEWAY_JWKS_URL));
+  return { jwks, jose: joseModule };
 }
 
-export async function verifyJwt(token: string): Promise<void> {
-  if (env.NODE_ENV === "test") return;
-  const v = await getVerifier();
-  await v.verify(token);
+/** Verify the bearer token against the auth-gateway JWKS.
+ *  Returns the decoded payload so callers CAN use it for additional
+ *  validation if needed, or null in test mode. */
+export async function verifyJwt(token: string): Promise<unknown> {
+  // In test mode, integration tests inject RequestContext directly on
+  // the gRPC call without fronting a real JWT. The e2e suite (which
+  // runs against the real stack) exercises JWT verification end-to-end.
+  if (env.NODE_ENV === "test") return null;
+  const { jwks: keys, jose } = await getJwks();
+  return jose.jwtVerify(token, keys, {
+    issuer: env.AUTH_GATEWAY_ISSUER,
+  });
 }

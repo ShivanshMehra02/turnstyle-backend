@@ -1,8 +1,9 @@
 // Idempotency-key format helper.
 //
-// Convention across the platform:
-//
-//   {operation}:{order_id}:{attempt_n}
+// The canonical platform format is {op}:{entity_id}:{attempt_n}. In
+// fulfillment-core, entity_id is always an order_id because every
+// mutating RPC is order-scoped. We use orderId as the field name for
+// clarity within this service.
 //
 // `operation` is a snake_case opcode (e.g. `reserve_holds`,
 // `issue_tickets`, `refund_failure`). `order_id` is a UUID. `attempt_n`

@@ -25,3 +25,36 @@ export class LoggingAlerter implements Alerter {
     logger.warn({ alert }, "[sla-alerter] would page on-call");
   }
 }
+
+/**
+ * Production-ready alerter stub. POSTs the alert payload as JSON to a
+ * configurable webhook URL (PagerDuty, Slack incoming webhook, Opsgenie,
+ * etc.). On HTTP error the throw propagates to the SLA worker's catch
+ * block, which logs and retries on the next tick.
+ */
+export class WebhookAlerter implements Alerter {
+  constructor(private readonly webhookUrl: string) {}
+
+  async pageOnCall(alert: BreachAlert): Promise<void> {
+    const res = await fetch(this.webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event: "sla_breach",
+        tenant_id: alert.tenantId,
+        ticket_id: alert.ticketId,
+        public_id: alert.publicId,
+        breach_kind: alert.kind,
+        new_severity: alert.newSeverity,
+        timestamp: new Date().toISOString(),
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => "<unreadable>");
+      throw new Error(
+        `WebhookAlerter: POST ${this.webhookUrl} returned ${res.status}: ${body}`,
+      );
+    }
+  }
+}

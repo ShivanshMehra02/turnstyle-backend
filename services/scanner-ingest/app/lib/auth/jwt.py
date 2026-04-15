@@ -27,12 +27,32 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 import httpx
+import structlog
 from fastapi import HTTPException, Request, status
 from jose import jwt
 from jose.exceptions import JWTError
 
 from app.config import settings
 
+log = structlog.get_logger("scanner-ingest.jwt")
+
+# ── JWT contract (canonical — see docs/prompts/fix/00-shared-preamble.md) ──
+#
+# Scanner-ingest accepts STAFF JWTs only. Buyer tokens are rejected.
+#
+# Staff JWT claims used:
+#   sub         -> user_id (identity-core's user UUID)
+#   cognito:groups -> tenant membership ("tenant:<uuid>") and roles
+#                     ("tenant:<uuid>:admin", "tenant:<uuid>:agent")
+#   custom:user_kind -> must be "staff"
+#
+# Tenant resolution: extracted from cognito:groups, NOT from a header.
+# This is intentional — scanner devices authenticate with a staff token
+# that encodes which tenant they belong to. There is no X-Tenant-Id
+# header in the scan flow.
+#
+# Role restriction: only admin and agent roles are allowed to scan.
+# A staff member with no scanner-eligible role gets 403.
 
 _JWKS_CACHE_TTL_SECONDS = 300
 
@@ -65,9 +85,10 @@ class _JwksCache:
             await self._refresh()
         key = self._keys_by_kid.get(kid)
         if key is None:
+            log.warning("jwks_unknown_kid", kid=kid)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"unknown signing key id: {kid}",
+                detail="invalid token",
             )
         return key
 
@@ -111,6 +132,25 @@ def _extract_tenant(groups: list[str]) -> Optional[str]:
     return None
 
 
+_SCAN_ALLOWED_ROLES = {"admin", "agent"}
+
+
+def _extract_roles(groups: list[str], tenant_id: str) -> list[str]:
+    """Extract the caller's roles for the given tenant from cognito:groups.
+
+    Groups shaped ``tenant:<uuid>:<role>`` carry per-tenant roles.
+    ``platform-admin`` is treated as an implicit ``admin`` grant.
+    """
+    roles: list[str] = []
+    prefix = f"tenant:{tenant_id}:"
+    for g in groups:
+        if g.startswith(prefix):
+            roles.append(g[len(prefix) :])
+    if "platform-admin" in groups:
+        roles.append("admin")
+    return roles
+
+
 async def require_staff(request: Request) -> StaffPrincipal:
     """FastAPI dependency: verify the bearer token and resolve tenant.
 
@@ -131,9 +171,9 @@ async def require_staff(request: Request) -> StaffPrincipal:
 
     try:
         header = jwt.get_unverified_header(token)
-    except JWTError as e:
+    except JWTError:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail=f"invalid jwt header: {e}"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token"
         )
     kid = header.get("kid")
     if not kid:
@@ -151,9 +191,9 @@ async def require_staff(request: Request) -> StaffPrincipal:
             audience=settings.jwt_audience,
             issuer=settings.jwt_issuer,
         )
-    except JWTError as e:
+    except JWTError:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail=f"invalid jwt: {e}"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token"
         )
 
     if claims.get("token_use") not in (None, "access"):
@@ -186,6 +226,14 @@ async def require_staff(request: Request) -> StaffPrincipal:
             status_code=status.HTTP_401_UNAUTHORIZED, detail="missing sub"
         )
 
+    # Viewers are read-only staff — reject them from scan endpoints.
+    roles = _extract_roles(groups, tenant_id)
+    if not any(r in _SCAN_ALLOWED_ROLES for r in roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="insufficient role for scan (admin or agent required)",
+        )
+
     request.state.tenant_id = tenant_id
     request.state.user_id = user_id
     request.state.actor_id = f"user:{user_id}"
@@ -206,4 +254,5 @@ __all__ = [
     "require_staff",
     "reset_jwks_cache_for_tests",
     "_extract_tenant",
+    "_extract_roles",
 ]
