@@ -22,8 +22,11 @@
  *   - qr_payload is a placeholder string, NOT a signed JWT. These
  *     tickets will NOT validate against scanner-ingest. Fine for
  *     browsing the populated DB; not fine for e2e redemption flows.
- *   - payment_intent_id is an opaque 'pi_seed_*' string — no matching
- *     row exists in payment_gateway. The saga won't replay cleanly.
+ *   - payment_intent_id is an opaque 'pi_seed_*' string that DOES have
+ *     a matching row in payment_gateway (status requires_payment_method,
+ *     so the poller sees a pending intent and leaves the order alone).
+ *     A saga replay still won't confirm/fail cleanly without driving
+ *     the hosted page, but the poller no longer spams 404s.
  *   - Re-running this script DELETES all rows scoped to the three
  *     detail-seed tenants (orders, tickets, holds, events, tiers,
  *     seats) and re-inserts. Tenants/venues/buyers/users survive
@@ -60,6 +63,12 @@ const ADMIN_BEARER = process.env.SEED_ADMIN_BEARER ?? "dev-admin-bearer-stub";
 
 const STAFF_PASSWORD = "staff-pw";
 const BUYER_PW = "buyer-pw";
+
+// Demo account seeded by payment-gateway's phase-005 bootstrap (see
+// services/payment-gateway/src/db/setup/seed.ts). All box-office tenants
+// share it in dev; payment-gateway is vendor-boundary and knows nothing
+// about Nucleus tenants.
+const PG_DEMO_ACCOUNT_ID = "00000000-0000-0000-0000-000000000001";
 
 // ----- deterministic UUID helper -----
 // Produces a valid-looking UUID from (kind, idx). `kind` must be a
@@ -618,6 +627,17 @@ async function main(): Promise<void> {
     });
   });
 
+  // 7b. Reset payment-gateway seeded intents for this run. Match by
+  // public_id prefix so we don't touch non-seed rows (e.g. anything a
+  // real e2e flow created against the demo account).
+  await step("payment-gateway: clear prior detail-seed state", async () => {
+    await withOwner("payment_gateway", async (c) => {
+      await c.query(
+        `DELETE FROM payment_intents WHERE public_id LIKE 'pi_seed_detail_%'`,
+      );
+    });
+  });
+
   // 8. Reset fulfillment detail-seed state.
   await step("fulfillment-core: clear prior detail-seed state", async () => {
     await withOwner("fulfillment_core", async (c) => {
@@ -896,6 +916,37 @@ async function main(): Promise<void> {
           ],
         );
       });
+
+      // 11a2. payment-gateway: matching payment_intents row for
+      // awaiting_payment orders so the box-office payment-poller sees a
+      // pending intent (requires_payment_method) and skips silently
+      // instead of logging 404s every 60s. Issued/refunded/failed orders
+      // don't need an intent here — their saga is already past the point
+      // where the poller would look.
+      if (o.status === "awaiting_payment") {
+        await withOwner("payment_gateway", async (c) => {
+          await c.query(
+            `INSERT INTO payment_intents
+               (public_id, client_secret, account_id, status,
+                amount_cents, currency, return_url, metadata)
+             VALUES ($1, $2, $3::uuid, 'requires_payment_method',
+                     $4, 'USD', $5, $6::jsonb)
+             ON CONFLICT (public_id) DO UPDATE
+               SET status = EXCLUDED.status,
+                   amount_cents = EXCLUDED.amount_cents,
+                   metadata = EXCLUDED.metadata,
+                   updated_at = now()`,
+            [
+              paymentIntentId,
+              `${paymentIntentId}_secret`,
+              PG_DEMO_ACCOUNT_ID,
+              total,
+              `http://localhost:3001/v1/orders/${orderId}/return`,
+              JSON.stringify({ order_id: orderId, attempt_n: 1 }),
+            ],
+          );
+        });
+      }
 
       // 11b. fulfillment-core: holds + hold_items + tickets (status-dependent).
       const wantHold =

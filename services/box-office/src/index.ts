@@ -35,7 +35,12 @@ async function main() {
   const paymentGateway = new PaymentGatewayClient(env.PAYMENT_GATEWAY_BASE_URL, env.PAYMENT_GATEWAY_API_KEY);
   const saga = new OrderSaga({ fulfillment, support, paymentGateway });
 
-  const workers = await startWorkers(redis, saga, { fulfillment, support, paymentGateway });
+  const workers = await startWorkers(redis, saga, {
+    fulfillment,
+    support,
+    paymentGateway,
+    paymentWebhookQueue: queues.paymentWebhook,
+  });
 
   const grpcServer = buildServer();
   await startServer(grpcServer, env.GRPC_PORT);

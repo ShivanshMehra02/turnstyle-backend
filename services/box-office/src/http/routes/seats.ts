@@ -1,15 +1,15 @@
-// Seat-listing surface for the e2e suite:
+// Seat-listing surface for the buyer flow + e2e suite:
 //   GET /v1/events/:id/seats?status=available&limit=N
 //
-// Fulfillment-core owns event_seats and is the only writer. Box-office
-// reads via the ListAvailableSeats RPC — the only supported status
-// today is 'available'; the query parameter stays for future-proofing
-// (held / issued filters will map to additional RPCs if the design
-// requires them).
+// Buyers are global — there is no tenant on the JWT. We resolve the
+// event via the owner pool (any buyer can see any platform event),
+// then derive the tenant from event.tenant_id for the downstream gRPC
+// call into fulfillment-core (fulfillment-core requires a tenant in
+// the outbound context for its own RLS).
 
 import { Hono } from "hono";
 import { z } from "zod";
-import { withTenant } from "../../db";
+import { createOwnerClient } from "../../db";
 import { getEventById } from "../../db/queries/events";
 import type { FulfillmentClientWrapper } from "../../grpc/clients/fulfillment";
 import { buildOutboundCtx } from "../../grpc/utils/context";
@@ -28,7 +28,6 @@ export function seatsRoutes(deps: SeatRoutesDeps) {
   const r = new Hono();
 
   r.get("/events/:id/seats", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
     const actorId =
       (c.get("actorId" as never) as string | undefined) ?? "system:box-office";
     const eventId = c.req.param("id");
@@ -42,11 +41,11 @@ export function seatsRoutes(deps: SeatRoutesDeps) {
       return c.json({ error: "invalid query", details: parsed.error.format() }, 400);
     }
 
-    // Tenant-scoped event check so non-existent / cross-tenant ids 404
-    // before the client call. Cheaper than paying the RPC cost to find
-    // out nothing exists.
-    const event = await withTenant({ tenantId }, (tx) => getEventById(tx, eventId));
+    // Owner-pool lookup of the event. Derives the tenant for the
+    // downstream gRPC call — fulfillment-core still runs per-tenant.
+    const event = await createOwnerClient((tx) => getEventById(tx, eventId));
     if (!event) return c.json({ error: "event not found" }, 404);
+    const tenantId = event.tenantId;
 
     // Only 'available' is backed by a real RPC. For any other status
     // (held/issued/all) we 501 today — no e2e scenario exercises those

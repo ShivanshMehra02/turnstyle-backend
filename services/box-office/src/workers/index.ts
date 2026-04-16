@@ -2,6 +2,7 @@
 // what index.ts holds onto for graceful shutdown.
 
 import type IORedis from "ioredis";
+import type { Queue } from "bullmq";
 import { startPaymentWebhookWorker } from "./payment-webhook.worker";
 import { startHoldExpiryWorker, scheduleHoldExpirySweep } from "./hold-expiry.worker";
 import { startPaymentPollerWorker, schedulePaymentPoll } from "./payment-poller.worker";
@@ -20,6 +21,7 @@ export interface WorkerDeps {
   fulfillment: FulfillmentClientWrapper;
   support: SupportClientWrapper;
   paymentGateway: PaymentGatewayClient;
+  paymentWebhookQueue: Queue;
 }
 
 export async function startWorkers(
@@ -30,7 +32,10 @@ export async function startWorkers(
   const workers = [
     startPaymentWebhookWorker(connection, saga),
     startHoldExpiryWorker(connection, saga, deps),
-    startPaymentPollerWorker(connection, { paymentGateway: deps.paymentGateway }),
+    startPaymentPollerWorker(connection, {
+      paymentGateway: deps.paymentGateway,
+      paymentWebhookQueue: deps.paymentWebhookQueue,
+    }),
     startOrderResolutionWorker(connection, saga),
     startEmailWorker(connection),
     startCrashRecoveryWorker(connection, { saga }),

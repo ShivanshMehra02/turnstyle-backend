@@ -1,10 +1,19 @@
-// Order surface:
+// Buyer-facing order surface:
 //   POST /orders                — create + drive saga to awaiting_payment (idempotent)
 //   GET  /orders/:id            — status polling for the buyer's return page
 //   GET  /orders/:id/tickets    — fetch tickets from fulfillment-core
 //   POST /orders/:id/pay        — create a payment intent against payment-gateway
 //   POST /orders/:id/cancel     — buyer-initiated cancel (compensator)
 //   POST /orders/:id/refund     — issued -> refund_requested
+//   GET  /orders/:id/saga-events — timeline
+//
+// Scoping: buyers are platform-global and carry no tenant_id on their
+// JWT. Every handler derives the tenant on demand:
+//   - POST /orders          — tenant derived from event.tenant_id
+//   - all other /orders/:id — tenant derived from order.tenant_id, and
+//                             the owner-pool lookup is gated by
+//                             buyer_id so a buyer cannot see another
+//                             buyer's order (404 via null tenant).
 
 import { Hono } from "hono";
 import { z } from "zod";
@@ -21,11 +30,12 @@ import type { OrderSaga } from "../../sagas/orchestrator";
 import type { FulfillmentClientWrapper } from "../../grpc/clients/fulfillment";
 import { idempotency } from "../middleware/idempotency";
 import { buildOutboundCtx } from "../../grpc/utils/context";
+import { resolveEventTenant, resolveOrderTenantForBuyer } from "../utils/buyerScope";
 
 // Two accepted body shapes for POST /orders.
 //
 // Flat form (used by the e2e suite, the canonical buyer flow):
-//   { tenantId, eventId, seatIds: [seatId, ...] }
+//   { eventId, seatIds: [seatId, ...] }
 //   - reserved branch only
 //   - box-office derives the tier from the event's reserved tier
 //   - box-office auto-creates the payment intent and returns paymentUrl
@@ -36,8 +46,10 @@ import { buildOutboundCtx } from "../../grpc/utils/context";
 //   - reserved + GA mix supported
 //   - returns { order_id, status: "awaiting_payment" }; caller is
 //     expected to POST /orders/:id/pay separately
+//
+// `tenantId` is NOT accepted in the body — the buyer cannot assert a
+// tenant; it is derived server-side from the event.
 export const flatOrderSchema = z.object({
-  tenantId: z.string().uuid().optional(),
   eventId: z.string().uuid(),
   seatIds: z.array(z.string()).min(1).optional(),
   gaTierId: z.string().uuid().optional(),
@@ -84,6 +96,13 @@ export const nestedOrderSchema = z.object({
     .min(1),
 });
 
+function extractEventId(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as Record<string, unknown>;
+  const id = b.eventId ?? b.event_id;
+  return typeof id === "string" ? id : null;
+}
+
 export interface OrderRoutesDeps {
   saga: OrderSaga;
   fulfillment: FulfillmentClientWrapper;
@@ -92,13 +111,28 @@ export interface OrderRoutesDeps {
 export function orderRoutes(deps: OrderRoutesDeps) {
   const r = new Hono();
 
-  // POST /orders is idempotent on the Idempotency-Key header. Replaying
-  // the same body returns the cached response; replaying a different
-  // body returns 409. The middleware uses the same `withTenant` tx as
-  // the handler so the create + the idempotency_keys row commit atomically.
+  // POST /orders is idempotent on the Idempotency-Key header. The
+  // buyer has no tenant on their JWT, so the idempotency middleware's
+  // tenantResolver looks at the body's event_id and resolves the
+  // event's tenant_id via the owner pool. The resolved tenantId is
+  // stashed on c.var so the handler doesn't have to repeat the lookup.
   r.post(
     "/orders",
-    idempotency({ scope: "http:POST /orders", required: true }),
+    idempotency({
+      scope: "http:POST /orders",
+      required: true,
+      tenantResolver: async (_c, rawBody) => {
+        let body: unknown;
+        try {
+          body = JSON.parse(rawBody || "null");
+        } catch {
+          return null;
+        }
+        const eventId = extractEventId(body);
+        if (!eventId) return null;
+        return resolveEventTenant(eventId);
+      },
+    }),
     async (c) => {
       const tenantId = c.get("tenantId" as never) as string;
       const authId = c.get("userId" as never) as string;
@@ -133,9 +167,6 @@ export function orderRoutes(deps: OrderRoutesDeps) {
       const flat = flatOrderSchema.safeParse(body);
       const nested = !flat.success ? nestedOrderSchema.safeParse(body) : null;
       if (!flat.success && !nested?.success) {
-        // Pick the schema error that matches the caller's intent. If the body
-        // has 'items' or 'event_id', they meant nested; otherwise flat. This
-        // prevents flat submissions from seeing nested-only error paths.
         const bodyObj = body as Record<string, unknown>;
         const intendedNested = bodyObj && ('items' in bodyObj || 'event_id' in bodyObj);
         const details = intendedNested
@@ -150,9 +181,6 @@ export function orderRoutes(deps: OrderRoutesDeps) {
           if (!event) throw new Error("event not found");
 
           if (Array.isArray(flat.data.seatIds) && flat.data.seatIds.length > 0) {
-            // Flat form: derive the reserved tier from the event. The
-            // event must have exactly one reserved tier for this branch
-            // to work; mixed-tier carts must use the nested form.
             const tier = await getReservedTierForEvent(tx, event.id);
             if (!tier) {
               throw new Error("event has no reserved tier; use nested form");
@@ -224,9 +252,6 @@ export function orderRoutes(deps: OrderRoutesDeps) {
         ? await createOrderRecord(requestTx)
         : await withTenant({ tenantId }, createOrderRecord);
 
-      // Drive the saga's first step. The round-1 walkthrough hot path:
-      // read createOrder + saga.submit top-to-bottom and you can answer
-      // "what happens when a buyer places an order?".
       try {
         await deps.saga.submit({ tenantId, orderId: order.id, tx: requestTx });
       } catch (err) {
@@ -240,10 +265,6 @@ export function orderRoutes(deps: OrderRoutesDeps) {
         );
       }
 
-      // Flat form auto-creates the payment intent so the e2e suite can
-      // POST directly to paymentUrl. Nested form leaves the intent for
-      // POST /orders/:id/pay so admin tooling can stage holds without
-      // committing to a charge.
       if (flat.success) {
         try {
           const intent = await deps.saga.createPaymentIntent({
@@ -271,28 +292,22 @@ export function orderRoutes(deps: OrderRoutesDeps) {
     },
   );
 
-  r.get("/orders", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
-    const rows = await withTenant({ tenantId }, (tx) =>
-      tx.select().from(ordersTable).limit(100),
-    );
-    return c.json({ data: rows, pagination: { next_cursor: null } });
-  });
-
   r.get("/orders/:id", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
+    const buyerId = c.get("buyerId" as never) as string;
     const id = c.req.param("id");
+    const tenantId = await resolveOrderTenantForBuyer(id, buyerId);
+    if (!tenantId) return c.json({ error: "not found" }, 404);
     const order = await withTenant({ tenantId }, (tx) => getOrderById(tx, id));
     if (!order) return c.json({ error: "not found" }, 404);
     return c.json(order);
   });
 
   r.get("/orders/:id/tickets", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
+    const buyerId = c.get("buyerId" as never) as string;
     const id = c.req.param("id");
-    // Confirm the buyer can see this order under RLS before we ask
-    // fulfillment for tickets — fulfillment-core has its own RLS, but
-    // failing fast here gives a tighter 404.
+    const tenantId = await resolveOrderTenantForBuyer(id, buyerId);
+    if (!tenantId) return c.json({ error: "not found" }, 404);
+
     const order = await withTenant({ tenantId }, (tx) => getOrderById(tx, id));
     if (!order) return c.json({ error: "not found" }, 404);
 
@@ -327,8 +342,10 @@ export function orderRoutes(deps: OrderRoutesDeps) {
   });
 
   r.post("/orders/:id/pay", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
+    const buyerId = c.get("buyerId" as never) as string;
     const id = c.req.param("id");
+    const tenantId = await resolveOrderTenantForBuyer(id, buyerId);
+    if (!tenantId) return c.json({ error: "not found" }, 404);
     try {
       const { hostedUrl, intentId } = await deps.saga.createPaymentIntent({
         tenantId,
@@ -341,8 +358,10 @@ export function orderRoutes(deps: OrderRoutesDeps) {
   });
 
   r.post("/orders/:id/cancel", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
+    const buyerId = c.get("buyerId" as never) as string;
     const id = c.req.param("id");
+    const tenantId = await resolveOrderTenantForBuyer(id, buyerId);
+    if (!tenantId) return c.json({ error: "not found" }, 404);
     try {
       await deps.saga.cancel({ tenantId, orderId: id });
       return c.json({ status: "payment_failed" });
@@ -352,8 +371,10 @@ export function orderRoutes(deps: OrderRoutesDeps) {
   });
 
   r.post("/orders/:id/refund", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
+    const buyerId = c.get("buyerId" as never) as string;
     const id = c.req.param("id");
+    const tenantId = await resolveOrderTenantForBuyer(id, buyerId);
+    if (!tenantId) return c.json({ error: "not found" }, 404);
     try {
       await deps.saga.requestRefund({ tenantId, orderId: id });
       return c.json({ status: "refund_requested" });
@@ -362,10 +383,13 @@ export function orderRoutes(deps: OrderRoutesDeps) {
     }
   });
 
-  // ── Saga events timeline ──
+  // Saga events timeline. Buyer-scoped — 404 if the order is not the
+  // caller's. Tenant derived from the owner-pool lookup.
   r.get("/orders/:id/saga-events", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
+    const buyerId = c.get("buyerId" as never) as string;
     const orderId = c.req.param("id");
+    const tenantId = await resolveOrderTenantForBuyer(orderId, buyerId);
+    if (!tenantId) return c.json({ error: "not found" }, 404);
     const events = await withTenant({ tenantId }, (tx) =>
       tx
         .select()

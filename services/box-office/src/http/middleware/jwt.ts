@@ -1,27 +1,24 @@
-// Validates the buyer JWT on every protected route. Pulls the bearer
-// token, verifies it via lib/auth/jwt.ts, and stashes the resolved
-// claims on c.var for the handlers.
+// Validates the buyer JWT on every protected /v1/* route. Pulls the
+// bearer token, verifies it via lib/auth/jwt.ts, and stashes the
+// resolved claims on c.var for the handlers.
 //
 // The JWT `sub` is the auth_id (assigned by identity-core for
 // auth-gateway), NOT the buyer_id used in box-office's buyers table.
 // We resolve the real buyer_id from buyers.auth_id so that downstream
 // handlers (e.g. createOrder) use the correct FK value.
 //
-// ── Canonical JWT contract ──
+// ── Canonical scoping rule ──
 //
-// Buyer JWTs (kind: "buyer"):
-//   - `sub` = auth_id (UUID assigned by identity-core for auth-gateway).
-//   - Does NOT carry tenant_id. Buyers are platform-global.
-//   - Tenant context comes from the X-Tenant-Id header on every request.
-//   - buyer_id is resolved from buyers.auth_id using the auth_id in `sub`.
+// Buyers are platform-global. They do NOT have a tenant context.
+// X-Tenant-Id is IGNORED on buyer routes — it would let a buyer fake
+// authority over an arbitrary tenant. All buyer reads go through the
+// owner pool filtered by buyer_id; buyer writes (POST /orders, etc.)
+// derive the tenant from the event/order and run tenant-scoped saga
+// steps under that derived tenant.
 //
-// Staff JWTs (kind: "staff"):
-//   - `sub` = user_id (identity-core's user UUID).
-//   - Carries `cognito:groups` with tenant membership/admin entries.
-//   - Tenant context: extract from groups, fall back to X-Tenant-Id header.
-//
-// This middleware currently handles buyer JWTs only. Staff JWT support
-// is handled separately where needed.
+// This middleware sets c.var.userId and c.var.buyerId only. Handlers
+// that need tenant context resolve it from the resource (event_id or
+// order_id) using the owner pool.
 
 import type { MiddlewareHandler } from "hono";
 import { eq } from "drizzle-orm";
@@ -97,11 +94,6 @@ export const jwtMiddleware: MiddlewareHandler = async (c, next) => {
   const token = auth.slice(7).trim();
   try {
     const claims = await verifyBuyerJwt(token);
-    // Buyers are platform-global — their JWT doesn't carry tenant_id.
-    // Fall back to x-tenant-id header so callers can supply tenant
-    // context on GET requests (POST handlers can also read it from
-    // the request body).
-    const tenantId = claims.tenantId || c.req.header("x-tenant-id") || "";
 
     // Resolve real buyer_id from auth_id (JWT sub). The buyers table
     // is global (no RLS tenant filter), so we use the owner pool.
@@ -112,7 +104,6 @@ export const jwtMiddleware: MiddlewareHandler = async (c, next) => {
     }
     buyerId ??= authId;
 
-    c.set("tenantId", tenantId);
     c.set("userId", claims.userId);
     c.set("buyerId", buyerId);
     await next();

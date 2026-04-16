@@ -1,5 +1,13 @@
 // Admin event CRUD routes. Mounted under /v1/admin/events with staff JWT.
 //
+// Scoping:
+//   - Platform admins (turnstyle) operate in owner pool across tenants.
+//     They can target a specific tenant by supplying X-Tenant-Id, or —
+//     for creates — supplying `tenant_id` in the body.
+//   - Tenant staff operate only in their JWT tenant; X-Tenant-Id is
+//     ignored upstream in staffJwtMiddleware.
+// The pool + tenantId plumbing is centralized in adminScope().
+//
 // Surfaces:
 //   POST   /events                      — create event + tiers
 //   PUT    /events/:eventId             — update event (draft only)
@@ -11,10 +19,11 @@
 
 import { Hono } from "hono";
 import { randomUUID } from "node:crypto";
-import { eq, and, sql, inArray } from "drizzle-orm";
+import { eq, and, sql, inArray, type SQL } from "drizzle-orm";
 import { withTenant, createOwnerClient } from "../../db";
 import { events, eventTiers, eventTierSections, venues, sections } from "../../db/schema";
 import { idempotency } from "../middleware/idempotency";
+import { adminScope, requireWriteTenant } from "../middleware/adminScope";
 import { buildOutboundCtx } from "../../grpc/utils/context";
 import { validateTransition, type EventStatus } from "../../lib/event-state-machine";
 import type { FulfillmentClientWrapper } from "../../grpc/clients/fulfillment";
@@ -28,19 +37,52 @@ function slugify(name: string): string {
     .slice(0, 128);
 }
 
+// Narrow events/tiers by id + (optional) tenantId. In cross-tenant
+// platform-admin mode tenantId is null so we drop the tenant filter.
+function eventWhere(eventId: string, tenantId: string | null): SQL {
+  return tenantId
+    ? and(eq(events.id, eventId), eq(events.tenantId, tenantId))!
+    : eq(events.id, eventId);
+}
+
 export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper }) {
   const r = new Hono();
 
   // ── Create event ──
+  // Platform admins supply the target tenant via X-Tenant-Id OR body.tenant_id.
+  // Idempotency is scoped to the effective tenant; the resolver below
+  // prefers the context tenant (set by staffJwtMiddleware) and falls
+  // back to body.tenant_id for cross-tenant creates.
   r.post(
     "/events",
-    idempotency({ scope: "create-event", required: true }),
+    idempotency({
+      scope: "create-event",
+      required: true,
+      tenantResolver: async (c, rawBody) => {
+        const ctxTenant = c.get("tenantId" as never) as string | null;
+        if (ctxTenant) return ctxTenant;
+        try {
+          const body = JSON.parse(rawBody || "null");
+          if (body && typeof body === "object" && typeof body.tenant_id === "string") {
+            return body.tenant_id;
+          }
+        } catch {
+          // fall through
+        }
+        return null;
+      },
+    }),
     async (c) => {
-      const tenantId = c.get("tenantId" as never) as string;
       const correlationId = c.get("correlationId" as never) as string;
       const body = await c.req.json();
 
-      // Validate dates.
+      let tenantId: string;
+      try {
+        tenantId = requireWriteTenant(c, body.tenant_id);
+      } catch (err) {
+        return c.json({ error: (err as Error).message }, 400);
+      }
+
       if (body.sales_open_at && body.starts_at && new Date(body.starts_at) <= new Date(body.sales_open_at)) {
         return c.json({ error: "starts_at must be after sales_open_at" }, 400);
       }
@@ -55,14 +97,12 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
       }
       const tiers: any[] = Array.isArray(body.tiers) ? body.tiers : [];
 
-      // Validate venue exists and is visible.
       const venue = await createOwnerClient(async (tx) => {
         const rows = await tx.select().from(venues).where(eq(venues.id, body.venue_id)).limit(1);
         return rows[0];
       });
       if (!venue) return c.json({ error: "venue not found" }, 400);
 
-      // Validate section_ids belong to venue and don't overlap.
       const allSectionIds = tiers.flatMap((t: any) => t.section_ids ?? []);
       if (allSectionIds.length > 0) {
         const uniqueIds = new Set(allSectionIds);
@@ -113,7 +153,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
             isActive: true,
           });
 
-          // Insert section mappings for reserved tiers.
           if (tier.kind === "reserved" && Array.isArray(tier.section_ids)) {
             for (const sectionId of tier.section_ids) {
               await tx.insert(eventTierSections).values({
@@ -141,7 +180,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
         return { event: created, tiers: tierRows, eventId };
       });
 
-      // Call fulfillment-core to set up inventory (skip for tierless drafts).
       if (result.tiers.length > 0) {
         try {
           const ctx = buildOutboundCtx({
@@ -188,13 +226,11 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
 
   // ── Update event (draft only) ──
   r.put("/events/:eventId", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
     const eventId = c.req.param("eventId");
     const body = await c.req.json();
 
-    const result = await withTenant({ tenantId }, async (tx) => {
-      const [event] = await tx.select().from(events)
-        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)));
+    const result = await adminScope(c, async (tx, tenantId) => {
+      const [event] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
       if (!event) return { error: "not found", status: 404 as const };
       if (event.status !== "draft") {
         return { error: "event is published, only status changes allowed", status: 409 as const };
@@ -225,14 +261,11 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
 
   // ── Add tier ──
   r.post("/events/:eventId/tiers", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
     const eventId = c.req.param("eventId");
     const body = await c.req.json();
-    const correlationId = c.get("correlationId" as never) as string;
 
-    const result = await withTenant({ tenantId }, async (tx) => {
-      const [event] = await tx.select().from(events)
-        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)));
+    const result = await adminScope(c, async (tx, tenantId) => {
+      const [event] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
       if (!event) return { error: "not found", status: 404 as const };
       if (event.status !== "draft") {
         return { error: "can only add tiers to draft events", status: 409 as const };
@@ -241,7 +274,7 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
       const tierId = randomUUID();
       await tx.insert(eventTiers).values({
         id: tierId,
-        tenantId,
+        tenantId: event.tenantId,
         eventId,
         name: body.name,
         kind: body.kind,
@@ -255,7 +288,7 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
       if (body.kind === "reserved" && Array.isArray(body.section_ids)) {
         for (const sectionId of body.section_ids) {
           await tx.insert(eventTierSections).values({
-            tenantId,
+            tenantId: event.tenantId,
             eventId,
             tierId,
             sectionId,
@@ -274,7 +307,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
           sort_order: body.sort_order ?? 0,
           is_active: true,
         },
-        event,
       };
     });
 
@@ -284,14 +316,12 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
 
   // ── Update tier ──
   r.put("/events/:eventId/tiers/:tierId", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
     const eventId = c.req.param("eventId");
     const tierId = c.req.param("tierId");
     const body = await c.req.json();
 
-    const result = await withTenant({ tenantId }, async (tx) => {
-      const [event] = await tx.select().from(events)
-        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)));
+    const result = await adminScope(c, async (tx, tenantId) => {
+      const [event] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
       if (!event) return { error: "event not found", status: 404 as const };
 
       const [tier] = await tx.select().from(eventTiers)
@@ -302,7 +332,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
         return { error: "version conflict", status: 409 as const };
       }
 
-      // Published events: can only change price/name/active.
       if (event.status !== "draft") {
         if (body.kind !== undefined || body.section_ids !== undefined) {
           return { error: "cannot change kind or sections on published event", status: 409 as const };
@@ -317,7 +346,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
       if (body.is_active !== undefined) updates.isActive = body.is_active;
       if (body.sort_order !== undefined) updates.sortOrder = body.sort_order;
 
-      // Draft events: structural fields are also mutable.
       if (event.status === "draft") {
         if (body.kind !== undefined) updates.kind = body.kind;
         if (body.ga_capacity !== undefined) updates.gaCapacity = body.ga_capacity;
@@ -330,7 +358,10 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
             ));
           for (const sectionId of body.section_ids) {
             await tx.insert(eventTierSections).values({
-              tenantId, eventId, tierId, sectionId,
+              tenantId: event.tenantId,
+              eventId,
+              tierId,
+              sectionId,
             });
           }
         }
@@ -348,12 +379,10 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
 
   // ── Publish (draft → on_sale) ──
   r.post("/events/:eventId/publish", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
     const eventId = c.req.param("eventId");
 
-    const result = await withTenant({ tenantId }, async (tx) => {
-      const [event] = await tx.select().from(events)
-        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)));
+    const result = await adminScope(c, async (tx, tenantId) => {
+      const [event] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
       if (!event) return { error: "not found", status: 404 as const };
 
       try {
@@ -362,7 +391,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
         return { error: err.message, status: 409 as const };
       }
 
-      // Preconditions.
       const tiers = await tx.select().from(eventTiers)
         .where(and(eq(eventTiers.eventId, eventId), eq(eventTiers.isActive, true)));
       if (tiers.length === 0) {
@@ -386,12 +414,10 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
 
   // ── Cancel ──
   r.post("/events/:eventId/cancel", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
     const eventId = c.req.param("eventId");
 
-    const result = await withTenant({ tenantId }, async (tx) => {
-      const [event] = await tx.select().from(events)
-        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)));
+    const result = await adminScope(c, async (tx, tenantId) => {
+      const [event] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
       if (!event) return { error: "not found", status: 404 as const };
 
       try {
@@ -400,7 +426,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
         return { error: err.message, status: 409 as const };
       }
 
-      // Check for issued orders.
       const issuedCount = await countIssuedOrders(tx, eventId);
       if (issuedCount > 0) {
         return { error: "cannot cancel event with issued orders — refund them first", status: 409 as const };
@@ -420,12 +445,10 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
 
   // ── Complete ──
   r.post("/events/:eventId/complete", async (c) => {
-    const tenantId = c.get("tenantId" as never) as string;
     const eventId = c.req.param("eventId");
 
-    const result = await withTenant({ tenantId }, async (tx) => {
-      const [event] = await tx.select().from(events)
-        .where(and(eq(events.id, eventId), eq(events.tenantId, tenantId)));
+    const result = await adminScope(c, async (tx, tenantId) => {
+      const [event] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
       if (!event) return { error: "not found", status: 404 as const };
 
       try {
@@ -454,7 +477,6 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
 }
 
 async function countIssuedOrders(tx: Tx, eventId: string): Promise<number> {
-  // Import order items schema lazily to avoid circular deps.
   const { orders } = await import("../../db/schema");
   const rows = await tx
     .select({ count: sql<number>`count(*)` })

@@ -25,6 +25,12 @@ import {
 export interface IdempotencyOptions {
   scope: string;
   required?: boolean;
+  // Optional tenant resolver. Default reads c.var.tenantId (set by
+  // staff JWT middleware). Buyer routes do NOT have tenant on the JWT
+  // — they supply a resolver that parses the raw body and looks up
+  // the tenant via the owner pool (e.g. from event_id). Returning
+  // null means "can't resolve" and the middleware responds 400.
+  tenantResolver?: (c: Context, rawBody: string) => Promise<string | null>;
 }
 
 export function idempotency(opts: IdempotencyOptions) {
@@ -37,15 +43,21 @@ export function idempotency(opts: IdempotencyOptions) {
       return next();
     }
 
-    const tenantId = c.get("tenantId" as never) as string;
-    if (!tenantId) {
-      return c.json({ error: "tenant context missing" }, 401);
-    }
-
     // Snapshot the body so we can hash + replay it. Hono parses on demand,
     // so we read raw text once and stash it back.
     const rawBody = await c.req.text();
     const requestHash = hashRequest(rawBody);
+
+    let tenantId: string | null;
+    if (opts.tenantResolver) {
+      tenantId = await opts.tenantResolver(c, rawBody);
+      if (tenantId) c.set("tenantId" as never, tenantId as never);
+    } else {
+      tenantId = (c.get("tenantId" as never) as string) || null;
+    }
+    if (!tenantId) {
+      return c.json({ error: "tenant context missing" }, 401);
+    }
 
     try {
       return await withTenant({ tenantId }, async (tx) => {

@@ -1,11 +1,12 @@
-// Catalog reads. Both endpoints are RLS-scoped: a buyer JWT can list any
-// events the system exposes (the `events` table is tenant-scoped, so the
-// authenticated role's policy filters by membership). For an MVP we run
-// these as nucleus_services with the tenant from the JWT — same effect.
+// Buyer-facing catalog reads. Buyers browse cross-tenant, so these
+// routes use the owner pool — a buyer can look up any event in the
+// platform by id. Tenant isolation on events is an *organizer* concern
+// (staff-facing admin routes enforce per-tenant scope); buyers do not
+// have tenant context on their JWT and X-Tenant-Id is ignored.
 
 import { Hono } from "hono";
 import { z } from "zod";
-import { withTenant } from "../../db";
+import { createOwnerClient } from "../../db";
 import {
   listEvents,
   getConsumedGaQuantityForTier,
@@ -22,15 +23,13 @@ export const tiersQuerySchema = z.object({
 });
 
 eventsRoutes.get("/events", async (c) => {
-  const tenantId = c.get("tenantId" as never) as string;
-  const events = await withTenant({ tenantId }, (tx) => listEvents(tx));
+  const events = await createOwnerClient((tx) => listEvents(tx));
   return c.json({ events });
 });
 
 eventsRoutes.get("/events/:id", async (c) => {
-  const tenantId = c.get("tenantId" as never) as string;
   const id = c.req.param("id");
-  const result = await withTenant({ tenantId }, async (tx) => {
+  const result = await createOwnerClient(async (tx) => {
     const event = await getEventById(tx, id);
     if (!event) return null;
     const tiers = await getTiersForEvent(tx, id);
@@ -41,14 +40,13 @@ eventsRoutes.get("/events/:id", async (c) => {
 });
 
 eventsRoutes.get("/events/:id/tiers", async (c) => {
-  const tenantId = c.get("tenantId" as never) as string;
   const eventId = c.req.param("id");
   const parsed = tiersQuerySchema.safeParse({ kind: c.req.query("kind") });
   if (!parsed.success) {
     return c.json({ error: "invalid query", details: parsed.error.format() }, 400);
   }
 
-  const result = await withTenant({ tenantId }, async (tx) => {
+  const result = await createOwnerClient(async (tx) => {
     const event = await getEventById(tx, eventId);
     if (!event) return null;
 
@@ -85,11 +83,10 @@ eventsRoutes.get("/events/:id/tiers", async (c) => {
 });
 
 eventsRoutes.get("/events/:id/tiers/:tierId", async (c) => {
-  const tenantId = c.get("tenantId" as never) as string;
   const eventId = c.req.param("id");
   const tierId = c.req.param("tierId");
 
-  const result = await withTenant({ tenantId }, async (tx) => {
+  const result = await createOwnerClient(async (tx) => {
     const event = await getEventById(tx, eventId);
     if (!event) return null;
 

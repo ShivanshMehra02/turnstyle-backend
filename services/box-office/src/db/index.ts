@@ -118,6 +118,16 @@ export async function createSystemClient<T>(
   tenantId: string,
   fn: (tx: Tx) => Promise<T>,
 ): Promise<T> {
+  // Defense-in-depth: letting an empty/missing tenantId flow through
+  // surfaces as an opaque pg cast error ("invalid input syntax for
+  // type uuid") inside auth.init_tenant. Fail loudly at the JS
+  // boundary so the stack trace points at the real caller (usually a
+  // route that forgot to guard `c.get("tenantId")`).
+  if (!tenantId) {
+    throw new Error(
+      "createSystemClient: tenantId is required (tenant-scoped caller missing tenant context)",
+    );
+  }
   const { services } = getPools();
   return services.db.transaction(async (tx) => {
     await tx.execute(sql`SELECT auth.init_tenant(${tenantId}::uuid)`);
