@@ -14,9 +14,8 @@ name: turnstyle
 # x-svc-defaults is the shared env_file + network block. Every service
 # inherits NUCLEUS_OWNER_PASSWORD / NUCLEUS_SERVICES_PASSWORD /
 # AUTHENTICATED_PASSWORD from .env via env_file, which the three-pool
-# db clients (see services/*/src/db/index.ts and
-# reference/src/db/setup/setup-db.ts) read at boot to construct the
-# owner / services / authenticated pools. Do NOT move those passwords
+# db clients (see services/*/src/db/index.ts) read at boot to construct
+# the owner / services / authenticated pools. Do NOT move those passwords
 # into per-service environment: blocks — the shared env_file is the
 # single source of truth.
 x-svc-defaults: &svc-defaults

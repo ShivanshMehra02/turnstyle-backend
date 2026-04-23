@@ -4,9 +4,8 @@
 // node:http2 implementation.
 //
 // The generated *_grpc_pb.js files carry their own serialize/deserialize
-// functions backed by google-protobuf's binary codec — the same path
-// the reference service (reference/grpc/docker/src/index.ts) uses
-// successfully under Bun.
+// functions backed by google-protobuf's binary codec, which works
+// cleanly under Bun.
 //
 // Handlers still receive/return plain camelCase objects (our types.ts
 // interfaces). The `wrapGenerated()` bridge does `.toObject()` on the
