@@ -144,3 +144,9 @@ Paths are under `turnstyle-backend/` unless noted.
 
 ---
 
+
+## Manual API checks (Postman)
+
+Import **`postman_collection.json`** (at this repo root) — health checks, public events listing, **admin reschedule**, and **scanner `/v1/scans`**, with variables for `staff_jwt`, URLs, and seed IDs.
+
+

@@ -1,0 +1,235 @@
+{
+  "info": {
+    "_postman_id": "turnstyle-event-reschedule-v1",
+    "name": "Turnstyle — Event reschedule & scan window",
+    "description": "Manual checks for **event reschedule** (box-office admin) and **gate scan window** behavior (scanner-ingest).\n\n**Setup**\n1. Start compose / local stack (Postgres, Redis, fulfillment-core, box-office, scanner-ingest).\n2. Run migrations and optionally `scripts/seed-dev.ts` for canonical IDs.\n3. Obtain a **staff JWT** (`Bearer`) from auth-gateway login for tenant `tenant_id` — same issuer/audience as services (`JWT_ISSUER` / `JWT_AUDIENCE`). Paste into **`staff_jwt`**.\n4. For **reschedule**: event must be `on_sale` or `sold_out`. Adjust **`starts_at` / `ends_at`** ISO strings.\n5. **`Idempotency-Key`** must be unique per new reschedule attempt (`{{$guid}}` works in Postman).\n6. **Scan**: requires a synced ticket projection; use plaintext that matches seeded `demo-redemption-token-0001` hash for local seed, or your own synced ticket QR.\n\n**Defaults** match `seed-dev.ts` (`EVENT_ID`, `VENUE_ID`, `TENANT_ID`). See `FIXES.md` in repo root.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "box_office_url", "value": "http://localhost:3001" },
+    { "key": "scanner_ingest_url", "value": "http://localhost:3005" },
+    {
+      "key": "tenant_id",
+      "value": "11111111-1111-1111-1111-111111111111"
+    },
+    {
+      "key": "venue_id",
+      "value": "33333333-3333-3333-3333-333333333333"
+    },
+    {
+      "key": "event_id",
+      "value": "44444444-4444-4444-4444-444444444444"
+    },
+    { "key": "staff_jwt", "value": "" },
+    {
+      "key": "scan_plaintext_demo",
+      "value": "demo-redemption-token-0001",
+      "enabled": true
+    },
+    {
+      "key": "starts_at_example",
+      "value": "2026-06-01T18:00:00.000Z"
+    },
+    {
+      "key": "ends_at_example",
+      "value": "2026-06-01T22:00:00.000Z"
+    }
+  ],
+  "item": [
+    {
+      "name": "Box Office",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{box_office_url}}/health",
+            "description": "Smoke: box-office process is up."
+          },
+          "response": []
+        },
+        {
+          "name": "OpenAPI JSON",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{box_office_url}}/openapi.json",
+            "description": "Imported spec for discovering other routes."
+          },
+          "response": []
+        },
+        {
+          "name": "Public — List on_sale events",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{box_office_url}}/v1/public/events",
+            "description": "No auth. Confirm event exists and times after reschedule (after cache/DB refresh)."
+          },
+          "response": []
+        },
+        {
+          "name": "Admin — POST reschedule event",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{staff_jwt}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "type": "text",
+                "description": "Must be unique per new reschedule attempt. Postman substitutes a new GUID per send."
+              },
+              {
+                "key": "X-Tenant-Id",
+                "value": "{{tenant_id}}",
+                "type": "text",
+                "description": "Optional: platform admins targeting a tenant. Tenant staff JWT usually encodes tenant; omit if not needed.",
+                "disabled": true
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"starts_at\": \"{{starts_at_example}}\",\n  \"ends_at\": \"{{ends_at_example}}\",\n  \"refund_window_hours\": 72,\n  \"venue_id\": \"{{venue_id}}\"\n}"
+            },
+            "url": "{{box_office_url}}/v1/admin/events/{{event_id}}/reschedule",
+            "description": "Moves event schedule (and optionally venue).\n\n**Requires** staff JWT.\nFails if event not on_sale / sold_out, or fulfillment errors.\nRemove the venue_id field from the JSON body to keep the current venue."
+          },
+          "response": []
+        },
+        {
+          "name": "Admin — POST reschedule (same venue, minimal body)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{staff_jwt}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"starts_at\": \"{{starts_at_example}}\",\n  \"ends_at\": \"{{ends_at_example}}\"\n}"
+            },
+            "url": "{{box_office_url}}/v1/admin/events/{{event_id}}/reschedule",
+            "description": "Reschedule **without** changing `venue_id` — drop the field from JSON."
+          },
+          "response": []
+        }
+      ],
+      "description": "Endpoints on **box-office** (`PORT` default **3001**)."
+    },
+    {
+      "name": "Scanner Ingest",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{scanner_ingest_url}}/health",
+            "description": "Smoke: scanner-ingest HTTP is up."
+          },
+          "response": []
+        },
+        {
+          "name": "POST scan (staff)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{staff_jwt}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text",
+                "disabled": true
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qr\": \"{{scan_plaintext_demo}}\",\n  \"gate\": \"gate-test-1\"\n}"
+            },
+            "url": "{{scanner_ingest_url}}/v1/scans",
+            "description": "Redemption endpoint. Tenant comes from **`cognito:groups`** in JWT (must match ticket `tenant_id`).\n\n**`scan_plaintext_demo`**: seed `seed.sql` uses SHA256 of plaintext `demo-redemption-token-0001`; your DB must contain that projection or change variable to match a synced ticket QR.\n\nValid outcomes include `accepted`, `rejected_unknown`, `rejected_revoked`, `rejected_already_redeemed`, `rejected_event_not_started`, `rejected_event_ended`."
+          },
+          "response": []
+        }
+      ],
+      "description": "Endpoints on **scanner-ingest** (HTTP **`port` default 3005**)."
+    },
+    {
+      "name": "Optional — Auth Gateway (staff token)",
+      "item": [
+        {
+          "name": "Password sign-in (example)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"alice@acme.test\",\n  \"password\": \"staff-pw\",\n  \"client_id\": \"replaceme\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "http://localhost:3000/v1/passwords/sign-in",
+            "description": "**Placeholder** — adapt path/body to your auth-gateway OAuth/OIDC flow.\nReplace response `access_token` into **`staff_jwt`**.\nSeeded demo staff: email `alice@acme.test` / password `staff-pw` (see `seed-dev.ts`)."
+          },
+          "response": []
+        }
+      ],
+      "description": "`auth-gateway` default **localhost:3000** — adjust hosts if your compose maps different ports.",
+      "auth": null
+    }
+  ]
+}
