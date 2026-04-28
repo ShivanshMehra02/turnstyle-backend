@@ -1,8 +1,7 @@
 # Event reschedule & scan window — what changed and why
 
-This document summarizes the **event reschedule** work: moving a live event to new dates (and optionally another venue), keeping **fulfillment inventory** in sync, giving buyers a **refund window** after a reschedule, and letting **scanner apps** reject scans **outside the event window** without calling other services.
+This document explains the event reschedule feature how we update event dates (and optionally the venue), keep fulfillment inventory in sync, allow a refund window after a reschedule, and enable scanner apps to reject scans outside the event time without depending on other services.
 
-Everything here is written in plain language for future readers and operators.
 
 ---
 
@@ -145,4 +144,3 @@ Paths are under `turnstyle-backend/` unless noted.
 
 ---
 
-*If you add Postman collections or runbooks for manual QA, link them here for the team.*
