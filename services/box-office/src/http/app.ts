@@ -25,11 +25,13 @@ import type { OrderSaga } from "../sagas/orchestrator";
 import type { FulfillmentClientWrapper } from "../grpc/clients/fulfillment";
 import { createOwnerClient } from "../db";
 import { orders } from "../db/schema";
+import type { Queues } from "../workers/queues";
 
 export interface AppDeps {
   saga: OrderSaga;
   fulfillment: FulfillmentClientWrapper;
   paymentWebhookQueue: Queue;
+  queues?: Queues;
 }
 
 export function buildApp(deps: AppDeps): Hono {
@@ -50,7 +52,7 @@ export function buildApp(deps: AppDeps): Hono {
   app.get("/openapi.json", (c) => c.json(buildOpenApiSpec()));
   app.get(
     "/docs",
-    apiReference({ spec: { url: "/openapi.json" }, pageTitle: "Box Office API Reference" }),
+    apiReference({ url: "/openapi.json", pageTitle: "Box Office API Reference" }),
   );
 
   // Webhook receiver is UNAUTHENTICATED (HMAC-protected instead). It
@@ -66,7 +68,10 @@ export function buildApp(deps: AppDeps): Hono {
   // Staff-protected admin surface. Mounted under /v1/admin with staff JWT.
   const adminApp = new Hono();
   adminApp.use("*", staffJwtMiddleware);
-  adminApp.route("/", adminEventsRoutes({ fulfillment: deps.fulfillment }));
+  adminApp.route(
+    "/",
+    adminEventsRoutes({ fulfillment: deps.fulfillment, queues: deps.queues }),
+  );
   app.route("/v1/admin", adminApp);
 
   // Buyer-protected surface area. JWT applied here. Mounted under /v1

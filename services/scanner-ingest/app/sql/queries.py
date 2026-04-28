@@ -174,6 +174,9 @@ async def upsert_ticket_projection(
     scan_code_hash: str,
     status: str,
     version: int,
+    event_starts_at: Optional[datetime] = None,
+    event_ends_at: Optional[datetime] = None,
+    event_venue_id: Optional[uuid.UUID] = None,
 ) -> Tuple[bool, int]:
     existing = await s.get(TicketProjection, id)
     if existing is None:
@@ -186,6 +189,9 @@ async def upsert_ticket_projection(
                 scan_code_hash=scan_code_hash,
                 status=status,
                 version=version,
+                event_starts_at=event_starts_at,
+                event_ends_at=event_ends_at,
+                event_venue_id=event_venue_id,
             )
         )
         return True, version
@@ -202,6 +208,12 @@ async def upsert_ticket_projection(
     existing.scan_code_hash = scan_code_hash
     existing.status = status
     existing.version = version
+    if event_starts_at is not None:
+        existing.event_starts_at = event_starts_at
+    if event_ends_at is not None:
+        existing.event_ends_at = event_ends_at
+    if event_venue_id is not None:
+        existing.event_venue_id = event_venue_id
     return True, version
 
 

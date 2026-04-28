@@ -75,6 +75,10 @@ export const orders = pgTable(
     // confirmation email. Guard-read: the worker skips orders that
     // already have this timestamp set.
     emailSentAt: timestamp("email_sent_at", { withTimezone: true }),
+    /** Set while an event reschedule refund window is open; cleared after finalize. */
+    reschedulePendingUntil: timestamp("reschedule_pending_until", {
+      withTimezone: true,
+    }),
     version: bigint("version", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

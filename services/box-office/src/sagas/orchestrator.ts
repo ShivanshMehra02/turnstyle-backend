@@ -644,6 +644,13 @@ export class OrderSaga {
       if (!order.paymentIntentId) {
         throw new SagaTransitionError("no payment_intent_id on order", false);
       }
+      const pendingUntil = order.reschedulePendingUntil;
+      if (pendingUntil != null && Date.now() > new Date(pendingUntil).getTime()) {
+        throw new SagaTransitionError(
+          `requestRefund: reschedule refund window ended at ${new Date(pendingUntil).toISOString()}`,
+          false,
+        );
+      }
       try {
         await this.deps.paymentGateway.refund(order.paymentIntentId, {
           idempotencyKey: `refund:${args.orderId}`,

@@ -127,6 +127,9 @@ message TicketProjection {
   string status = 6;
   int64 version = 7;
   google.protobuf.Timestamp updated_at = 8;
+  google.protobuf.Timestamp event_starts_at = 9;
+  google.protobuf.Timestamp event_ends_at = 10;
+  string event_venue_id = 11;
 }
 
 message SyncTicketRequest {

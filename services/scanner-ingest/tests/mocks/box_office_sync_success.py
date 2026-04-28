@@ -18,7 +18,10 @@ core.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Optional
+
+from google.protobuf.timestamp_pb2 import Timestamp
 
 from app.grpc.generated import common_pb2, sync_pb2, sync_pb2_grpc
 
@@ -38,6 +41,12 @@ def _ctx(
     )
 
 
+def _timestamp(dt: datetime) -> Timestamp:
+    ts = Timestamp()
+    ts.FromDatetime(dt)
+    return ts
+
+
 async def push_ticket(
     stub: sync_pb2_grpc.TenantSyncServiceStub,
     *,
@@ -48,6 +57,9 @@ async def push_ticket(
     scan_code_hash: str,
     status: str = "issued",
     version: int = 1,
+    event_starts_at: Optional[datetime] = None,
+    event_ends_at: Optional[datetime] = None,
+    event_venue_id: Optional[str] = None,
 ) -> sync_pb2.SyncTicketResponse:
     """Push a SyncTicket request at scanner-ingest's receiver.
 
@@ -57,16 +69,24 @@ async def push_ticket(
     prove the NOOP_STALE branch, or with status="redeemed" then
     status="issued" to prove the defensive backwards-flip guard.
     """
+    tp_kw: dict[str, object] = {
+        "ticket_id": ticket_id,
+        "tenant_id": tenant_id,
+        "event_id": event_id,
+        "buyer_id": buyer_id,
+        "scan_code_hash": scan_code_hash,
+        "status": status,
+        "version": version,
+    }
+    if event_starts_at is not None:
+        tp_kw["event_starts_at"] = _timestamp(event_starts_at)
+    if event_ends_at is not None:
+        tp_kw["event_ends_at"] = _timestamp(event_ends_at)
+    if event_venue_id is not None:
+        tp_kw["event_venue_id"] = event_venue_id
+
     req = sync_pb2.SyncTicketRequest(
         ctx=_ctx(tenant_id=tenant_id),
-        ticket=sync_pb2.TicketProjection(
-            ticket_id=ticket_id,
-            tenant_id=tenant_id,
-            event_id=event_id,
-            buyer_id=buyer_id,
-            scan_code_hash=scan_code_hash,
-            status=status,
-            version=version,
-        ),
+        ticket=sync_pb2.TicketProjection(**tp_kw),
     )
     return await stub.SyncTicket(req)

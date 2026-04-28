@@ -32,6 +32,12 @@ export interface UpsertEventInventoryResp {
   version: number;
 }
 
+export interface ApplyEventRescheduleResp {
+  applied: boolean;
+  version: number;
+  tickets_revoked_invalid_seats: number;
+}
+
 export interface ConfirmHoldsResp {
   confirmation_id: string;
   was_already_confirmed: boolean;
@@ -118,6 +124,8 @@ export class FulfillmentClientWrapper {
       eventId: string;
       venueId: string;
       version: number;
+      startsAt?: Date;
+      endsAt?: Date;
       tiers: Array<{
         tier_id: string;
         display_name: string;
@@ -126,12 +134,45 @@ export class FulfillmentClientWrapper {
       }>;
     },
   ): Promise<UpsertEventInventoryResp> {
-    return call(this.client, "UpsertEventInventory", {
+    const payload: Record<string, unknown> = {
       ctx,
       event_id: args.eventId,
       venue_id: args.venueId,
       version: args.version,
       tiers: args.tiers,
+    };
+    const toTs = (d: Date) => {
+      const ms = d.getTime();
+      return { seconds: Math.floor(ms / 1000), nanos: (ms % 1000) * 1e6 };
+    };
+    if (args.startsAt) payload.starts_at = toTs(args.startsAt);
+    if (args.endsAt) payload.ends_at = toTs(args.endsAt);
+    return call(this.client, "UpsertEventInventory", payload);
+  }
+
+  async applyEventReschedule(
+    ctx: RequestContext,
+    args: {
+      eventId: string;
+      startsAt: Date;
+      endsAt: Date;
+      venueId: string;
+      inventoryVersion: number;
+      allowedSectionIds: string[];
+    },
+  ): Promise<ApplyEventRescheduleResp> {
+    const ms = (d: Date) => {
+      const t = d.getTime();
+      return { seconds: Math.floor(t / 1000), nanos: (t % 1000) * 1e6 };
+    };
+    return call(this.client, "ApplyEventReschedule", {
+      ctx,
+      event_id: args.eventId,
+      starts_at: ms(args.startsAt),
+      ends_at: ms(args.endsAt),
+      venue_id: args.venueId,
+      inventory_version: args.inventoryVersion,
+      allowed_section_ids: args.allowedSectionIds,
     });
   }
 

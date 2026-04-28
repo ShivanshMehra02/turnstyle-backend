@@ -4,5 +4,6 @@ export * from "./tenants";
 export * from "./buyers";
 export * from "./venues";
 export * from "./events";
+export * from "./eventReschedules";
 export * from "./orders";
 export * from "./idempotencyKeys";

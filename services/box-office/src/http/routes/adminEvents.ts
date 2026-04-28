@@ -16,12 +16,23 @@
 //   POST   /events/:eventId/publish     — draft → on_sale
 //   POST   /events/:eventId/cancel      — → cancelled
 //   POST   /events/:eventId/complete    — → completed
+//   POST   /events/:eventId/reschedule   — new date/time (+ optional venue)
 
 import { Hono } from "hono";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql, inArray, type SQL } from "drizzle-orm";
 import { withTenant, createOwnerClient } from "../../db";
-import { events, eventTiers, eventTierSections, venues, sections } from "../../db/schema";
+import {
+  events,
+  eventTiers,
+  eventTierSections,
+  venues,
+  sections,
+  orders,
+  eventReschedules,
+  tenants,
+} from "../../db/schema";
+import type { Queues } from "../../workers/queues";
 import { idempotency } from "../middleware/idempotency";
 import { adminScope, requireWriteTenant } from "../middleware/adminScope";
 import { buildOutboundCtx } from "../../grpc/utils/context";
@@ -45,7 +56,10 @@ function eventWhere(eventId: string, tenantId: string | null): SQL {
     : eq(events.id, eventId);
 }
 
-export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper }) {
+export function adminEventsRoutes(deps: {
+  fulfillment: FulfillmentClientWrapper;
+  queues?: Queues;
+}) {
   const r = new Hono();
 
   // ── Create event ──
@@ -180,6 +194,11 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
         return { event: created, tiers: tierRows, eventId };
       });
 
+      const createdEvent = result.event;
+      if (!createdEvent) {
+        return c.json({ error: "failed to create event" }, 500);
+      }
+
       if (result.tiers.length > 0) {
         try {
           const ctx = buildOutboundCtx({
@@ -192,6 +211,8 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
             eventId: result.eventId,
             venueId: body.venue_id,
             version: 1,
+            startsAt: createdEvent.startsAt ?? undefined,
+            endsAt: createdEvent.endsAt ?? undefined,
             tiers: result.tiers.map((t) => ({
               tier_id: t.tier_id,
               display_name: t.name,
@@ -206,20 +227,20 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
       }
 
       return c.json({
-        event_id: result.event.id,
-        tenant_id: result.event.tenantId,
-        name: result.event.name,
-        slug: result.event.slug,
-        venue_id: result.event.venueId,
-        status: result.event.status,
-        starts_at: result.event.startsAt,
-        ends_at: result.event.endsAt,
-        sales_open_at: result.event.salesOpenAt,
-        sales_close_at: result.event.salesCloseAt,
-        currency: result.event.currency,
+        event_id: createdEvent.id,
+        tenant_id: createdEvent.tenantId,
+        name: createdEvent.name,
+        slug: createdEvent.slug,
+        venue_id: createdEvent.venueId,
+        status: createdEvent.status,
+        starts_at: createdEvent.startsAt,
+        ends_at: createdEvent.endsAt,
+        sales_open_at: createdEvent.salesOpenAt,
+        sales_close_at: createdEvent.salesCloseAt,
+        currency: createdEvent.currency,
         tiers: result.tiers,
         version: 1,
-        created_at: result.event.createdAt,
+        created_at: createdEvent.createdAt,
       }, 201);
     },
   );
@@ -473,11 +494,213 @@ export function adminEventsRoutes(deps: { fulfillment: FulfillmentClientWrapper 
     return c.json(result.event);
   });
 
+  // ── Reschedule (inventory + fulfillment) ──
+  r.post(
+    "/events/:eventId/reschedule",
+    idempotency({ scope: "event-reschedule", required: true }),
+    async (c) => {
+      const eventIdRaw = c.req.param("eventId");
+      if (!eventIdRaw) {
+        return c.json({ error: "missing event id" }, 400);
+      }
+      const eventId = eventIdRaw;
+      const raw = await c.req.json().catch(() => ({}));
+      const correlationId = c.get("correlationId" as never) as string;
+      const actorId =
+        (c.get("userId" as never) as string | undefined) ?? "staff:unknown";
+
+      const startsAt = new Date(raw.starts_at);
+      const endsAt = new Date(raw.ends_at);
+      if (!raw.starts_at || !raw.ends_at || Number.isNaN(+startsAt) || Number.isNaN(+endsAt)) {
+        return c.json(
+          { error: "starts_at and ends_at are required ISO timestamps" },
+          400,
+        );
+      }
+      if (endsAt <= startsAt) {
+        return c.json({ error: "ends_at must be after starts_at" }, 400);
+      }
+
+      const rescheduleId = randomUUID();
+
+      const readPlan = await adminScope(c, async (tx, tenantId) => {
+        const [ev] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
+        if (!ev) return { err: "not_found" as const };
+        if (ev.status !== "on_sale" && ev.status !== "sold_out") {
+          return { err: "cannot_reschedule_from_status" as const };
+        }
+
+        const [tenantRow] = await tx.select().from(tenants).where(eq(tenants.id, ev.tenantId));
+        const refundWindowH =
+          raw.refund_window_hours ?? tenantRow?.rescheduleRefundWindowHours ?? 72;
+
+        const targetVenueId: string =
+          typeof raw.venue_id === "string" ? raw.venue_id : ev.venueId;
+
+        const [venue] = await tx.select().from(venues).where(eq(venues.id, targetVenueId));
+        if (!venue) return { err: "venue_not_found" as const };
+
+        const joinRows = await tx
+          .select({ sid: eventTierSections.sectionId, vid: sections.venueId })
+          .from(eventTierSections)
+          .innerJoin(sections, eq(eventTierSections.sectionId, sections.id))
+          .where(eq(eventTierSections.eventId, eventId));
+
+        const venueChanged = targetVenueId !== ev.venueId;
+
+        const allowedForFf = venueChanged
+          ? [...new Set(joinRows.filter((r) => r.vid === targetVenueId).map((r) => r.sid))]
+          : [];
+
+        const orphans = joinRows.filter((r) => r.vid !== targetVenueId).map((r) => r.sid);
+
+        const tenantForCtx = tenantId ?? ev.tenantId;
+
+        return {
+          ev,
+          refundWindowH,
+          targetVenueId,
+          venueChanged,
+          allowedForFf,
+          orphans,
+          tenantForCtx,
+        };
+      });
+
+      if ("err" in readPlan) {
+        if (readPlan.err === "not_found") return c.json({ error: "not found" }, 404);
+        if (readPlan.err === "venue_not_found")
+          return c.json({ error: "venue not found" }, 400);
+        return c.json(
+          { error: "only on_sale or sold_out events may be rescheduled" },
+          409,
+        );
+      }
+
+      const tenantForCtx = readPlan.tenantForCtx;
+      const invVersion = readPlan.ev.version + 1;
+
+      let ffTicketsRevoked = 0;
+      try {
+        const ctx = buildOutboundCtx({
+          tenantId: tenantForCtx,
+          actorId,
+          correlationId,
+          idempotencyKey: `reschedule:${eventId}:${rescheduleId}`,
+        });
+        const ff = await deps.fulfillment.applyEventReschedule(ctx, {
+          eventId,
+          startsAt,
+          endsAt,
+          venueId: readPlan.targetVenueId,
+          inventoryVersion: invVersion,
+          allowedSectionIds: readPlan.allowedForFf,
+        });
+        ffTicketsRevoked = ff.tickets_revoked_invalid_seats ?? 0;
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        return c.json({ error: "fulfillment reschedule failed", detail: msg }, 502);
+      }
+
+      const refundDeadline = new Date(
+        Date.now() + readPlan.refundWindowH * 60 * 60 * 1000,
+      );
+
+      const written = await adminScope(c, async (tx, tenantId) => {
+        const [ev] = await tx.select().from(events).where(eventWhere(eventId, tenantId));
+        if (!ev) return { err: "not_found" as const };
+
+        if (readPlan.orphans.length > 0) {
+          await tx
+            .delete(eventTierSections)
+            .where(
+              and(
+                eq(eventTierSections.eventId, eventId),
+                inArray(eventTierSections.sectionId, readPlan.orphans),
+              ),
+            );
+        }
+
+        await tx
+          .update(events)
+          .set({
+            venueId: readPlan.targetVenueId,
+            startsAt,
+            endsAt,
+            updatedAt: new Date(),
+            version: sql`${events.version} + 1`,
+          })
+          .where(eq(events.id, eventId));
+
+        await tx.insert(eventReschedules).values({
+          id: rescheduleId,
+          tenantId: ev.tenantId,
+          eventId,
+          status: "open",
+          previousStartsAt: readPlan.ev.startsAt,
+          previousEndsAt: readPlan.ev.endsAt,
+          previousVenueId: readPlan.ev.venueId,
+          newStartsAt: startsAt,
+          newEndsAt: endsAt,
+          newVenueId: readPlan.targetVenueId,
+          refundDeadlineAt: refundDeadline,
+          refundWindowHours: readPlan.refundWindowH,
+          fulfillmentVersion: invVersion,
+          ticketsRevokedFulfillment: ffTicketsRevoked,
+        });
+
+        await tx
+          .update(orders)
+          .set({ reschedulePendingUntil: refundDeadline })
+          .where(and(eq(orders.eventId, eventId), eq(orders.status, "issued")));
+
+        const [upd] = await tx.select().from(events).where(eq(events.id, eventId));
+        return { event: upd };
+      });
+
+      if ("err" in written) {
+        return c.json({ error: "not found during commit" }, 404);
+      }
+
+      deps.queues?.rescheduleNotify
+        .add(
+          "notify",
+          { eventId, tenantId: readPlan.ev.tenantId, rescheduleId },
+          { removeOnComplete: true },
+        )
+        .catch(() => {});
+      deps.queues?.rescheduleFinalize
+        .add(
+          "finalize",
+          {
+            eventId,
+            tenantId: readPlan.ev.tenantId,
+            rescheduleId,
+          },
+          {
+            delay: Math.max(0, refundDeadline.getTime() - Date.now()),
+            removeOnComplete: true,
+          },
+        )
+        .catch(() => {});
+
+      return c.json(
+        {
+          reschedule_id: rescheduleId,
+          event: "event" in written ? written.event : null,
+          refund_deadline_at: refundDeadline.toISOString(),
+          refund_window_hours: readPlan.refundWindowH,
+          tickets_revoked_invalid_seats: ffTicketsRevoked,
+        },
+        200,
+      );
+    },
+  );
+
   return r;
 }
 
 async function countIssuedOrders(tx: Tx, eventId: string): Promise<number> {
-  const { orders } = await import("../../db/schema");
   const rows = await tx
     .select({ count: sql<number>`count(*)` })
     .from(orders)

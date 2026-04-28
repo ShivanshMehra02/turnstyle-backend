@@ -25,12 +25,27 @@ Replays return success with NOOP_STALE; never throw.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
+from typing import Optional
 
 import grpc
 
 from app.grpc.generated import sync_pb2, sync_pb2_grpc
 from app.sql import queries
 from app.sql.engine import session_scope
+
+
+def _proto_timestamp_to_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _optional_proto_ts(proj: "sync_pb2.TicketProjection", field: str) -> Optional[datetime]:
+    if not proj.HasField(field):  # type: ignore[arg-type]
+        return None
+    raw = getattr(proj, field)
+    return _proto_timestamp_to_utc(raw.ToDatetime())
 
 
 def _ack(outcome: int, local_version: int) -> "sync_pb2.SyncAck":
@@ -110,6 +125,10 @@ class TenantSyncServicer(sync_pb2_grpc.TenantSyncServiceServicer):
         # which is often before identity-core's chain has reached us.
         # Stub-insert the parents under the same transaction so the
         # FK on ticket_projections holds.
+        venue_uuid: Optional[uuid.UUID] = None
+        if proj.event_venue_id:
+            venue_uuid = uuid.UUID(proj.event_venue_id)
+
         async with session_scope(tenant_id=str(tenant_uuid)) as s:
             await queries.ensure_tenant_stub(s, tenant_uuid)
             await queries.ensure_buyer_stub(s, uuid.UUID(proj.buyer_id))
@@ -122,6 +141,9 @@ class TenantSyncServicer(sync_pb2_grpc.TenantSyncServiceServicer):
                 scan_code_hash=proj.scan_code_hash,
                 status=proj.status,
                 version=proj.version,
+                event_starts_at=_optional_proto_ts(proj, "event_starts_at"),
+                event_ends_at=_optional_proto_ts(proj, "event_ends_at"),
+                event_venue_id=venue_uuid,
             )
         outcome = sync_pb2.SyncAck.APPLIED if applied else sync_pb2.SyncAck.NOOP_STALE
         return sync_pb2.SyncTicketResponse(ack=_ack(outcome, local_version))

@@ -71,6 +71,8 @@ export async function startFulfillmentMockSuccess(): Promise<FulfillmentMockHand
         return { ...res, was_already_issued: true };
       case "RevokeTickets":
         return { ...res, was_already_revoked: true };
+      case "ApplyEventReschedule":
+        return { ...res };
       case "RecordRedemption":
         return { ...res, was_already_redeemed: true };
       default:
@@ -96,6 +98,16 @@ export async function startFulfillmentMockSuccess(): Promise<FulfillmentMockHand
       const res = replay("UpsertEventInventory", req, () => ({
         was_already_applied: false,
         version: Number(req.version ?? 1),
+      }));
+      cb(null, res);
+    },
+
+    applyEventReschedule(call: any, cb: any) {
+      const req = call.request;
+      const res = replay("ApplyEventReschedule", req, () => ({
+        applied: true,
+        version: Number(req.inventory_version ?? 1),
+        tickets_revoked_invalid_seats: 0,
       }));
       cb(null, res);
     },

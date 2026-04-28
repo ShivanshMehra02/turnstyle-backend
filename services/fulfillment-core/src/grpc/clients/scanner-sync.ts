@@ -2,6 +2,7 @@ import * as grpc from "@grpc/grpc-js";
 import env from "../../config/env";
 import { syncProto } from "../proto-loader";
 import Ticket from "../../models/ticket.model";
+import EventInventory from "../../models/event-inventory.model";
 
 const SyncServiceClient = (syncProto as any).turnstyle.sync.v1.TenantSyncService;
 
@@ -39,6 +40,8 @@ export async function syncScannerTicketProjection(
   const maxAttempts = opts.maxAttempts ?? 4;
   const initialBackoffMs = opts.initialBackoffMs ?? 250;
 
+  const inv = await EventInventory.findByPk(ticket.event_id);
+
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       await new Promise<void>((resolve, reject) => {
@@ -63,6 +66,9 @@ export async function syncScannerTicketProjection(
                   (ticket.get("createdAt") as Date | undefined) ??
                   new Date()
               ),
+              event_starts_at: inv ? toTimestamp(inv.starts_at) : null,
+              event_ends_at: inv ? toTimestamp(inv.ends_at) : null,
+              event_venue_id: inv?.venue_id ?? "",
             },
           },
           (err: grpc.ServiceError | null) => {

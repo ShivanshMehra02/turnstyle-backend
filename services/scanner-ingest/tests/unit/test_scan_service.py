@@ -10,6 +10,7 @@ contract), so there's nothing to start here.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from httpx import ASGITransport
@@ -78,6 +79,38 @@ async def test_scan_rejects_unknown(seed_tenant_a, staff_auth_headers):
     assert redemptions == []
     assert len(audits) == 1
     assert audits[0].result == "rejected_unknown"
+
+
+async def test_scan_rejects_before_event_started(seed_ticket_a, staff_auth_headers):
+    ticket_id, plaintext, _ = seed_ticket_a
+    async with owner_session_scope() as s:
+        t = await s.get(TicketProjection, uuid.UUID(ticket_id))
+        assert t is not None
+        now = datetime.now(timezone.utc)
+        t.event_starts_at = now + timedelta(hours=2)
+        t.event_ends_at = now + timedelta(hours=4)
+
+    async with _client() as c:
+        r = await c.post("/v1/scans", json=_body(plaintext), headers=staff_auth_headers)
+    j = r.json()
+    assert j["result"] == "rejected_event_not_started"
+    assert j["ticketId"] == ticket_id
+
+
+async def test_scan_rejects_after_event_ended(seed_ticket_a, staff_auth_headers):
+    ticket_id, plaintext, _ = seed_ticket_a
+    async with owner_session_scope() as s:
+        t = await s.get(TicketProjection, uuid.UUID(ticket_id))
+        assert t is not None
+        now = datetime.now(timezone.utc)
+        t.event_starts_at = now - timedelta(hours=4)
+        t.event_ends_at = now - timedelta(hours=2)
+
+    async with _client() as c:
+        r = await c.post("/v1/scans", json=_body(plaintext), headers=staff_auth_headers)
+    j = r.json()
+    assert j["result"] == "rejected_event_ended"
+    assert j["ticketId"] == ticket_id
 
 
 async def test_scan_rejects_revoked(seed_ticket_a, staff_auth_headers):

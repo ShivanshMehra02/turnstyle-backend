@@ -12,6 +12,8 @@ import {
   startCrashRecoveryWorker,
   scheduleCrashRecoverySweep,
 } from "./crash-recovery.worker";
+import { startRescheduleNotifyWorker } from "./reschedule-notify.worker";
+import { startRescheduleFinalizeWorker } from "./reschedule-finalize.worker";
 import type { OrderSaga } from "../sagas/orchestrator";
 import type { FulfillmentClientWrapper } from "../grpc/clients/fulfillment";
 import type { SupportClientWrapper } from "../grpc/clients/support";
@@ -39,6 +41,8 @@ export async function startWorkers(
     startOrderResolutionWorker(connection, saga),
     startEmailWorker(connection),
     startCrashRecoveryWorker(connection, { saga }),
+    startRescheduleNotifyWorker(connection),
+    startRescheduleFinalizeWorker(connection),
   ];
   await scheduleHoldExpirySweep(connection);
   await schedulePaymentPoll(connection);

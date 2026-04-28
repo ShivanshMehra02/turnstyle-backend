@@ -27,6 +27,12 @@ service FulfillmentService {
   rpc UpsertEventInventory(UpsertEventInventoryRequest)
       returns (UpsertEventInventoryResponse);
 
+  // Atomic reschedule: bumps inventory version, updates wall-clock times /
+  // venue, revokes issued tickets seated in sections incompatible with the
+  // new venue mapping. Caller re-syncs scanner projections for surviving tickets.
+  rpc ApplyEventReschedule(ApplyEventRescheduleRequest)
+      returns (ApplyEventRescheduleResponse);
+
   // --- Holds (saga phase 1: reserve) ---
   rpc ReserveHolds(ReserveHoldsRequest) returns (ReserveHoldsResponse);
   rpc ReleaseHolds(ReleaseHoldsRequest) returns (ReleaseHoldsResponse);
@@ -95,10 +101,29 @@ message UpsertEventInventoryRequest {
   // Monotonic version of the event's inventory definition. Replays
   // with the same version are no-ops.
   int64 version = 5;
+  google.protobuf.Timestamp starts_at = 6;
+  google.protobuf.Timestamp ends_at = 7;
 }
 message UpsertEventInventoryResponse {
   bool was_already_applied = 1;
   int64 version = 2;
+}
+
+message ApplyEventRescheduleRequest {
+  turnstyle.common.v1.RequestContext ctx = 1;
+  string event_id = 2;
+  google.protobuf.Timestamp starts_at = 3;
+  google.protobuf.Timestamp ends_at = 4;
+  string venue_id = 5;
+  int64 inventory_version = 6;
+  // When the venue changes, only seats in these section ids remain valid.
+  // Empty omit = do not revoke by section filter (same-venue reschedule).
+  repeated string allowed_section_ids = 7;
+}
+message ApplyEventRescheduleResponse {
+  bool applied = 1;
+  int64 version = 2;
+  int32 tickets_revoked_invalid_seats = 3;
 }
 
 // ---------- Holds ----------

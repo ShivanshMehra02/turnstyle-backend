@@ -41,6 +41,8 @@ export function testFixtureRoutes(deps: TestFixtureRoutesDeps) {
       const eventId = crypto.randomUUID();
       const tierId = crypto.randomUUID();
       const slugSuffix = eventId.slice(0, 8);
+      const startsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      const endsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000 + 3 * 60 * 60 * 1000);
 
       await tx.insert(venues).values({
         id: venueId,
@@ -58,8 +60,8 @@ export function testFixtureRoutes(deps: TestFixtureRoutesDeps) {
         slug: `ga-fixture-event-${slugSuffix}`,
         name: `GA Fixture Event ${slugSuffix}`,
         status: "on_sale",
-        startsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-        endsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000 + 3 * 60 * 60 * 1000),
+        startsAt,
+        endsAt,
         currency: "USD",
       });
 
@@ -76,7 +78,7 @@ export function testFixtureRoutes(deps: TestFixtureRoutesDeps) {
         isActive: true,
       });
 
-      return { venueId, eventId, tierId };
+      return { venueId, eventId, tierId, startsAt, endsAt };
     });
 
     if (!fixture) return c.json({ error: "tenant not found" }, 404);
@@ -90,6 +92,8 @@ export function testFixtureRoutes(deps: TestFixtureRoutesDeps) {
       eventId: fixture.eventId,
       venueId: fixture.venueId,
       version: 1,
+      startsAt: fixture.startsAt,
+      endsAt: fixture.endsAt,
       tiers: [
         {
           tier_id: fixture.tierId,

@@ -131,6 +131,51 @@ export async function listTicketsForOrder(
   });
 }
 
+export async function listIssuedTicketsForEvent(
+  tenantId: string,
+  eventId: string,
+  tx: Transaction
+): Promise<Ticket[]> {
+  return Ticket.findAll({
+    where: {
+      tenant_id: tenantId,
+      event_id: eventId,
+      status: "issued",
+    },
+    transaction: tx,
+  });
+}
+
+export async function revokeTicketsByIds(
+  tenantId: string,
+  ticketIds: string[],
+  tx: Transaction
+): Promise<Ticket[]> {
+  if (ticketIds.length === 0) return [];
+  const tickets = await Ticket.findAll({
+    where: {
+      tenant_id: tenantId,
+      id: { [Op.in]: ticketIds },
+      status: "issued",
+    },
+    transaction: tx,
+    lock: tx.LOCK.UPDATE,
+  });
+  const out: Ticket[] = [];
+  for (const ticket of tickets) {
+    ticket.status = "revoked";
+    await ticket.save({ transaction: tx });
+    if (ticket.event_seat_id) {
+      await EventSeat.update(
+        { status: "available", hold_id: null, ticket_id: null },
+        { where: { id: ticket.event_seat_id }, transaction: tx }
+      );
+    }
+    out.push(ticket);
+  }
+  return out;
+}
+
 export async function revokeTicketsForOrder(
   tenantId: string,
   orderId: string,

@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   index,
+  integer,
   pgPolicy,
   pgTable,
   text,
@@ -24,6 +25,9 @@ export const tenants = pgTable(
     syncedAt: timestamp("synced_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    rescheduleRefundWindowHours: integer("reschedule_refund_window_hours")
+      .notNull()
+      .default(72),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

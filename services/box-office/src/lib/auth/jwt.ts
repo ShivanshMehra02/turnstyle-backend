@@ -38,8 +38,9 @@ export async function verifyBuyerJwt(token: string): Promise<BuyerClaims> {
       ? (payload["cognito:groups"] as string[])
       : [];
     const tenantEntry = groups.find((g: string) => g.startsWith("tenant:"));
-    const tenantId = tenantEntry ? tenantEntry.split(":")[1] : "";
-    return { tenantId, userId: sub, buyerId: sub };
+    const tenantId = tenantEntry ? (tenantEntry.split(":")[1] ?? "") : "";
+    const userId = sub ?? "";
+    return { tenantId, userId, buyerId: userId };
   }
 
   // Dev fallback: accept "dev.<base64-json>" tokens

@@ -13,6 +13,8 @@ export const QUEUE_NAMES = {
   ORDER_RESOLUTION: "box-office.order-resolution",
   EMAIL: "box-office.email",
   CRASH_RECOVERY: "box-office.crash-recovery",
+  RESCHEDULE_NOTIFY: "box-office.reschedule-notify",
+  RESCHEDULE_FINALIZE: "box-office.reschedule-finalize",
 } as const;
 
 export function makeRedis(): IORedis {
@@ -27,6 +29,10 @@ export function makeQueues(connection: IORedis) {
     orderResolution: new Queue(QUEUE_NAMES.ORDER_RESOLUTION, { connection }),
     email: new Queue(QUEUE_NAMES.EMAIL, { connection }),
     crashRecovery: new Queue(QUEUE_NAMES.CRASH_RECOVERY, { connection }),
+    rescheduleNotify: new Queue(QUEUE_NAMES.RESCHEDULE_NOTIFY, { connection }),
+    rescheduleFinalize: new Queue(QUEUE_NAMES.RESCHEDULE_FINALIZE, {
+      connection,
+    }),
   };
 }
 

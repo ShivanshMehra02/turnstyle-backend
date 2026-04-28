@@ -43,6 +43,13 @@
       "when": 1776068380200,
       "tag": "0005_mushy_lenny_balinger",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1777380000000,
+      "tag": "0006_event_reschedule",
+      "breakpoints": true
     }
   ]
 }

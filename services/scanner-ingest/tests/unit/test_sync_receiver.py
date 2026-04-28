@@ -9,6 +9,7 @@ is exactly what identity-core / fulfillment-core push in production.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import grpc
 import pytest_asyncio
@@ -207,3 +208,35 @@ async def test_sync_ticket_does_not_flip_redeemed_back_to_issued(sync_stub):
     async with owner_session_scope() as s:
         ticket = await s.get(TicketProjection, uuid.UUID(ticket_id))
     assert ticket.status == "redeemed"
+
+
+async def test_sync_ticket_persists_event_schedule(sync_stub):
+    tenant_id = str(uuid.uuid4())
+    buyer_id = str(uuid.uuid4())
+    ticket_id = str(uuid.uuid4())
+    event_id = str(uuid.uuid4())
+    venue_id = str(uuid.uuid4())
+    start = datetime.now(timezone.utc)
+    end = start + timedelta(hours=3)
+
+    r = await push_ticket(
+        sync_stub,
+        ticket_id=ticket_id,
+        tenant_id=tenant_id,
+        event_id=event_id,
+        buyer_id=buyer_id,
+        scan_code_hash="feed" * 16,
+        status="issued",
+        version=1,
+        event_starts_at=start,
+        event_ends_at=end,
+        event_venue_id=venue_id,
+    )
+    assert r.ack.outcome == sync_pb2.SyncAck.APPLIED
+
+    async with owner_session_scope() as s:
+        ticket = await s.get(TicketProjection, uuid.UUID(ticket_id))
+    assert ticket is not None
+    assert ticket.event_starts_at is not None and ticket.event_ends_at is not None
+    assert ticket.event_starts_at < ticket.event_ends_at
+    assert ticket.event_venue_id == uuid.UUID(venue_id)

@@ -119,8 +119,8 @@ publicEventsRoutes.get("/events", async (c) => {
         ));
 
       for (const t of tiers) {
-        if (!tierMap[t.eventId]) tierMap[t.eventId] = [];
-        tierMap[t.eventId].push({
+        const list = (tierMap[t.eventId] ??= []);
+        list.push({
           name: t.name,
           kind: t.kind,
           price_cents: Number(t.priceCents),

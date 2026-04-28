@@ -50,6 +50,7 @@ async function main() {
     saga,
     fulfillment,
     paymentWebhookQueue: queues.paymentWebhook,
+    queues,
   });
   const httpServer = serve({ port: env.PORT, fetch: app.fetch });
   logger.info({ port: env.PORT }, "HTTP server listening");

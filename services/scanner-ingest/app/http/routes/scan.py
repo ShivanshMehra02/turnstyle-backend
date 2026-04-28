@@ -22,7 +22,8 @@ Wire shape (from tests/e2e/scenarios/redemption.test.ts):
 
 The response carries an internal ``result`` enum
 (``accepted | rejected_unknown | rejected_revoked |
-rejected_already_redeemed``) on top of ``alreadyRedeemed``. The e2e
+rejected_already_redeemed | rejected_event_not_started |
+rejected_event_ended``) on top of ``alreadyRedeemed``. The e2e
 tests only read ``alreadyRedeemed`` so the extra field is harmless;
 internal callers (and the staff dashboard) get the full verdict.
 
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
@@ -49,9 +51,21 @@ from pydantic import BaseModel, Field
 from app.lib.auth.jwt import StaffPrincipal, require_staff
 from app.sql import queries
 from app.sql.engine import session_scope
+from app.sql.schema import TicketProjection
 from app.workers.pushback import wake_pushback_worker
 
 router = APIRouter(prefix="/v1", tags=["scan"])
+
+
+def _event_window_violation(
+    ticket: TicketProjection, now: datetime
+) -> Literal["rejected_event_not_started", "rejected_event_ended"] | None:
+    """If schedule fields are set on the projection, enforce [starts, ends]."""
+    if ticket.event_starts_at is not None and now < ticket.event_starts_at:
+        return "rejected_event_not_started"
+    if ticket.event_ends_at is not None and now > ticket.event_ends_at:
+        return "rejected_event_ended"
+    return None
 
 
 # ---- Wire models ----
@@ -71,6 +85,8 @@ ScanResult = Literal[
     "rejected_unknown",
     "rejected_revoked",
     "rejected_already_redeemed",
+    "rejected_event_not_started",
+    "rejected_event_ended",
 ]
 
 
@@ -154,22 +170,32 @@ async def scan(
             )
         else:
             # status == "issued"
-            redemption, was_already = await queries.accept_redemption(
-                s,
-                tenant_id=tenant_uuid,
-                ticket=ticket,
-                device_id=device_uuid,
-                scanner_metadata={"gate": body.gate},
-            )
-            result = "accepted" if not was_already else "rejected_already_redeemed"
-            response = ScanResponse(
-                result=result,
-                redemptionId=str(redemption.id),
-                ticketId=str(ticket.id),
-                alreadyRedeemed=was_already,
-                correlationId=correlation_id,
-            )
-            should_wake_pushback = not was_already
+            now = datetime.now(timezone.utc)
+            window_result = _event_window_violation(ticket, now)
+            if window_result is not None:
+                result = window_result
+                response = ScanResponse(
+                    result=result,
+                    ticketId=str(ticket.id),
+                    correlationId=correlation_id,
+                )
+            else:
+                redemption, was_already = await queries.accept_redemption(
+                    s,
+                    tenant_id=tenant_uuid,
+                    ticket=ticket,
+                    device_id=device_uuid,
+                    scanner_metadata={"gate": body.gate},
+                )
+                result = "accepted" if not was_already else "rejected_already_redeemed"
+                response = ScanResponse(
+                    result=result,
+                    redemptionId=str(redemption.id),
+                    ticketId=str(ticket.id),
+                    alreadyRedeemed=was_already,
+                    correlationId=correlation_id,
+                )
+                should_wake_pushback = not was_already
 
         # Audit row for EVERY attempt — security ops cares about
         # rejected scans too, not just accepted ones.

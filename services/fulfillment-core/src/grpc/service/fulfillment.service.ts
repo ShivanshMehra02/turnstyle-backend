@@ -1,4 +1,4 @@
-// FulfillmentService gRPC handlers. All 10 RPCs from
+// FulfillmentService gRPC handlers. All RPCs from
 // proto/server/fulfillment.proto. Mutations route through `wrap` which
 // owns the transaction, RLS context, and idempotency replay logic.
 
@@ -8,6 +8,7 @@ import { AppError } from "../errors";
 import * as inv from "../../db/queries/event-inventory";
 import * as holds from "../../db/queries/holds";
 import * as ticketsQ from "../../db/queries/tickets";
+import * as rescheduleQ from "../../db/queries/apply-event-reschedule";
 import * as redemptionsQ from "../../db/queries/ticket-redemptions";
 import * as seatsQ from "../../db/queries/event-seats";
 import { Hold, Ticket as TicketModel } from "../../models";
@@ -31,6 +32,18 @@ function tsFromDate(d?: Date | null) {
   if (!d) return null;
   const ms = d.getTime();
   return { seconds: Math.floor(ms / 1000), nanos: (ms % 1000) * 1e6 };
+}
+
+function dateFromProto(ts: unknown): Date | null {
+  if (!ts || typeof ts !== "object") return null;
+  const o = ts as { seconds?: unknown; nanos?: number };
+  if (o.seconds === undefined || o.seconds === null) return null;
+  const sec =
+    typeof (o.seconds as any).toNumber === "function"
+      ? (o.seconds as any).toNumber()
+      : Number(o.seconds as any);
+  const nanos = o.nanos ?? 0;
+  return new Date(sec * 1000 + Math.floor(nanos / 1e6));
 }
 function ticketToPb(
   t: TicketModel,
@@ -66,19 +79,71 @@ const upsertEventInventory = wrap<any, any>(
       ga_capacity: t.general_admission?.capacity,
       reserved_seats: undefined, // box-office wires actual seats elsewhere
     }));
+    const su = dateFromProto(req.starts_at);
+    const eu = dateFromProto(req.ends_at);
     const out = await inv.upsertEventInventoryWithVersion(
       {
         tenant_id: meta.tenantId,
         event_id: req.event_id,
         venue_id: req.venue_id,
-        starts_at: new Date(),
-        ends_at: new Date(),
+        starts_at: su ?? new Date(),
+        ends_at: eu ?? new Date(),
         version: Number(req.version ?? 0),
         tiers,
       },
       tx
     );
     return { was_already_applied: !out.applied, version: out.version };
+  }
+);
+
+const applyEventReschedule = wrap<any, any>(
+  { operation: "ApplyEventReschedule", mutating: true },
+  async (req, tx, meta) => {
+    const starts = dateFromProto(req.starts_at);
+    const ends = dateFromProto(req.ends_at);
+    if (!starts || !ends) {
+      throw new AppError("INVALID_ARGUMENT", "starts_at and ends_at required");
+    }
+    const rawAllowed = req.allowed_section_ids as string[] | undefined;
+    const allowed =
+      rawAllowed && rawAllowed.length > 0 ? rawAllowed : null;
+    const out = await rescheduleQ.applyEventRescheduleAtomic(
+      {
+        tenant_id: meta.tenantId,
+        event_id: req.event_id,
+        starts_at: starts,
+        ends_at: ends,
+        venue_id: req.venue_id,
+        inventory_version: Number(req.inventory_version ?? 0),
+        allowed_section_ids: allowed,
+      },
+      tx
+    );
+
+    const syncSafe = async (t: TicketModel) => {
+      try {
+        await syncScannerTicketProjection(t);
+      } catch (err) {
+        logger.warn(
+          { ticketId: t.id, err: (err as Error).message },
+          "scanner sync after reschedule"
+        );
+      }
+    };
+
+    for (const t of out.revoked_tickets) {
+      await syncSafe(t);
+    }
+    for (const t of out.tickets_to_resync) {
+      await syncSafe(t);
+    }
+
+    return {
+      applied: true,
+      version: out.version,
+      tickets_revoked_invalid_seats: out.tickets_revoked_invalid_seats,
+    };
   }
 );
 
@@ -371,6 +436,7 @@ const recordRedemption = wrap<any, any>(
 
 export const fulfillmentServiceImpl: grpc.UntypedServiceImplementation = {
   upsertEventInventory,
+  applyEventReschedule,
   reserveHolds,
   releaseHolds,
   confirmHolds,

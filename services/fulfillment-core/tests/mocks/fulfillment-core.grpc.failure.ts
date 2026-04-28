@@ -35,6 +35,7 @@ export interface FulfillmentMockFailureOverrides {
   // Method names match the prompt's PascalCase. Internally we map to
   // the dynamic-client lowerCamelCase identifiers.
   UpsertEventInventory?: FailureMode;
+  ApplyEventReschedule?: FailureMode;
   ReserveHolds?: FailureMode;
   ReleaseHolds?: FailureMode;
   ConfirmHolds?: FailureMode;
@@ -102,6 +103,12 @@ export async function startFulfillmentMockFailure(
     switch (method) {
       case "UpsertEventInventory":
         return { was_already_applied: false, version: 1 };
+      case "ApplyEventReschedule":
+        return {
+          applied: true,
+          version: 1,
+          tickets_revoked_invalid_seats: 0,
+        };
       case "ReserveHolds":
         return { hold_ids: [], expires_at: null, was_already_reserved: false };
       case "ReleaseHolds":
@@ -137,6 +144,7 @@ export async function startFulfillmentMockFailure(
 
   const fulfillmentImpl: grpc.UntypedServiceImplementation = {
     upsertEventInventory: (_c: any, cb: any) => fail("UpsertEventInventory", cb),
+    applyEventReschedule: (_c: any, cb: any) => fail("ApplyEventReschedule", cb),
     reserveHolds: (_c: any, cb: any) => fail("ReserveHolds", cb),
     releaseHolds: (_c: any, cb: any) => fail("ReleaseHolds", cb),
     confirmHolds: (_c: any, cb: any) => fail("ConfirmHolds", cb),

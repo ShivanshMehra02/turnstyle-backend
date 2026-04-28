@@ -371,7 +371,7 @@ async function main(): Promise<void> {
       await c.query(
         `INSERT INTO events (id, tenant_id, venue_id, slug, name, status, starts_at, ends_at, currency)
          VALUES ($1, $2, $3, 'spring-showcase', 'Spring Showcase', 'on_sale',
-                 now() + interval '30 days', now() + interval '30 days 3 hours', 'USD')
+                 now() - interval '1 day', now() + interval '90 days', 'USD')
          ON CONFLICT (id) DO UPDATE
            SET tenant_id = EXCLUDED.tenant_id,
                venue_id = EXCLUDED.venue_id,
@@ -444,7 +444,7 @@ async function main(): Promise<void> {
       await c.query(
         `INSERT INTO event_inventory (id, tenant_id, venue_id, status, starts_at, ends_at, version)
          VALUES ($1, $2, $3, 'open',
-                 now() + interval '30 days', now() + interval '30 days 3 hours', 1)
+                 now() - interval '1 day', now() + interval '90 days', 1)
          ON CONFLICT (id) DO UPDATE
            SET tenant_id = EXCLUDED.tenant_id,
                venue_id = EXCLUDED.venue_id,
